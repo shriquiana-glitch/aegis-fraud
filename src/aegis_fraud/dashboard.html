@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aegis-Fraud · Consola antifraude</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:dark;--bg:#090e17;--panel:#101925;--line:#243143;--soft:#172333;--text:#edf3fa;--muted:#99aabe;--mint:#43dfbb;--blue:#76aeff;--amber:#ffc06b;--red:#ff7886;--mono:'SFMono-Regular',Consolas,'Liberation Mono',monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 'Segoe UI',Arial,sans-serif;font-variant-numeric:tabular-nums}
+button,a{color:inherit;font:inherit;cursor:pointer;text-decoration:none}
+button{border:1px solid var(--line);background:transparent}
+button:disabled{cursor:default;opacity:.48}
+button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+button:hover:not(:disabled),a:hover{color:white;border-color:#54718b}
+svg.ico{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.wrap{width:min(1510px,93%);margin:auto}
+.flex,header .wrap,.brand,.tools,.state,.legend,.badge,.chip,.panelhead,.row,.tabs button,.title{display:flex;align-items:center}
+header{background:#0e1622;border-bottom:1px solid var(--line)}
+header .wrap{height:66px;gap:24px}
+.brand{font-size:21px;letter-spacing:-.7px;font-weight:700;gap:9px}
+.brand>svg{width:32px;height:36px}
+.brand span span{color:var(--mint)}
+.divider{height:22px;width:1px;background:var(--line)}
+.spacer{flex:1}
+.state,.api{gap:9px;color:#b8c6d7;font-size:13px;font-weight:500}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor}
+.state .dot{color:var(--mint);box-shadow:0 0 0 4px #43dfbb13}
+.state.off .dot{color:var(--red)}
+.api .ico{width:15px}
+.title,.panelhead,.row{justify-content:space-between;gap:10px}
+.title{margin:26px 0 20px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(23px,2.15vw,32px);line-height:1.18;letter-spacing:-.9px;font-weight:650}
+h2{font-size:16px;font-weight:620;letter-spacing:-.18px}
+h3,.micro{font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:1.12px;color:var(--muted)}
+.small{font-size:12px;color:var(--muted)}
+.mono{font-family:var(--mono);letter-spacing:-.3px}
+.chip{border:1px solid var(--line);color:#b7c7dc;border-radius:6px;font-size:12px;background:#121c2a;gap:8px;padding:6px 10px}
+.chip .ico,.rule .ico,.api .ico{width:16px;height:16px}
+.tabs{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:20px}
+.tabs button{position:relative;gap:13px;text-align:left;padding:16px 15px;min-height:76px;background:var(--panel);border-radius:11px;line-height:1.45;transition:background .18s,border-color .18s}
+.tabs button:hover:not(:disabled){background:#172536}
+.tabs button[aria-pressed=true]{box-shadow:inset 0 0 0 1px #3edbb526;background:#102b2e;border-color:#32cda9}
+.tabs button[aria-pressed=true]:after{content:"";position:absolute;right:10px;top:10px;width:6px;height:6px;background:var(--mint);border-radius:50%}
+.tabs strong{font-weight:600;display:block;font-size:14px}
+.tabs small{display:block;color:#a6b5ca;font-size:12px}
+.pic{width:38px;height:38px;display:grid;place-items:center;flex:none;border-radius:10px;background:color-mix(in srgb,currentColor 10%,transparent)}
+.pic .ico{width:21px;height:21px}
+.tabs button:nth-child(1) .pic{color:var(--blue)}
+.tabs button:nth-child(2) .pic{color:var(--red)}
+.tabs button:nth-child(3) .pic{color:var(--amber)}
+.tabs button:nth-child(4) .pic{color:var(--mint)}
+.tabs button:nth-child(5) .pic{color:#bdabff}
+.tabs button:disabled[aria-pressed=true]{opacity:1}
+main{padding-bottom:30px}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(348px,30.5%);gap:18px;align-items:stretch}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:13px;overflow:hidden;min-width:0}
+.panelhead{min-height:58px;border-bottom:1px solid var(--line);padding:12px 20px}
+.panelhead h2,.legend span,.rule,.counter{display:flex;align-items:center;gap:9px}
+.panelhead h2 .ico{color:#94abc6}
+.tools{gap:6px}
+.tools button{display:grid;place-items:center;color:#b5c6da;border-radius:6px;width:30px;height:30px}
+.tools .ico{width:16px;height:16px}
+.tools .small{margin-right:8px}
+.map{display:flex;flex-direction:column}
+.canvas{flex:1;min-height:345px;position:relative;overflow:hidden;background-color:#0b1420;background-image:radial-gradient(#46617d46 .95px,transparent 1px),radial-gradient(ellipse at 50% 50%,#1d344445,transparent 73%);background-size:19px 19px,100% 100%}
+#graph{display:block;position:absolute;inset:0;width:100%;height:100%;touch-action:pan-y}
+#graph text{font-family:'Segoe UI',Arial,sans-serif;fill:var(--text);font-weight:600;font-size:14px;text-anchor:middle}
+#graph .amount{font-family:var(--mono);font-size:13px;letter-spacing:-.3px;fill:#dfebf8}
+#graph .link,#graph .node{cursor:pointer}
+#graph .link:hover .wire{stroke-width:4px}
+#graph .link:hover rect{stroke:var(--mint)}
+#graph .node:hover .core{stroke-width:3}
+#graph .moving{animation:move 1.8s linear infinite}
+@keyframes move{to{stroke-dashoffset:-32}}
+.legend{padding:16px 20px;gap:18px;flex-wrap:wrap;color:#adbdd1;font-size:12px;border-top:1px solid var(--line)}
+.legend span{gap:7px}
+.legend i.wire{width:21px;border-top:2px solid var(--mint)}
+.legend i.cut{border-top:2px dashed var(--red)}
+.legend .dot{width:9px;height:9px}
+.badge{gap:6px;color:var(--mint);background:#15332f;font-weight:600;border-radius:6px;font-size:12px;padding:5px 9px;white-space:nowrap}
+.badge.block{color:#ff8994;background:#3a202d}
+.badge .ico{width:15px;height:15px}
+.detail{padding:17px 20px}
+.detail+.detail{border-top:1px solid var(--line)}
+.number{font-size:36px;letter-spacing:-1.2px;line-height:1.23;font-weight:620}
+.number em{font-size:22px;font-weight:500;font-style:normal;margin-left:2px}
+.clock{gap:5px;color:#c6d4e4;font-size:13px}
+.clock .ico{color:#8498b2;width:16px}
+.scale{margin:12px 0 7px;background:#253447;height:7px;border-radius:7px;position:relative}
+#bar{height:100%;border-radius:7px;background:var(--mint);transition:width .35s}
+#marker{position:absolute;top:-4px;background:white;border-radius:2px;width:2px;height:15px}
+#rules,#factors{margin-top:12px;display:grid;gap:12px}
+.rule{align-items:start;color:#e7edf6;font-size:13px}
+.rule .ico{color:var(--amber);margin-top:2px}
+.rule b{font-weight:600}
+.rule span{display:block;font-size:12px;color:#a9bbcf;margin-top:2px}
+.factor{font-size:13px;line-height:1.3}
+.factor .mono{color:#95bbff;font-size:12px;font-weight:bold}
+.track{margin-top:7px;height:4px;border-radius:3px;background:#243146}
+.track i{display:block;height:100%;background:#78aaff;border-radius:3px}
+#factors .small{font-size:11px}
+#activity{margin-top:18px}
+.counter{padding:2px 8px;color:#b5c6d9;border-radius:6px;background:#202e42;font-size:12px}
+.scroll{overflow:auto;max-height:330px}
+table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:13px}
+td,th{padding:12px 20px;border-bottom:1px solid #202c3c}
+th{position:sticky;top:0;background:#141f2e;z-index:1;color:var(--muted);font-size:11px;letter-spacing:.7px;text-transform:uppercase;font-weight:600}
+tr:last-child td{border-bottom:0}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:#1b293a}
+tbody tr.selected{background:#102a31;box-shadow:inset 3px 0 var(--mint)}
+td .badge{width:fit-content;font-size:12px;padding:3px 8px}
+td .mono,td.mono{font-size:12px;color:#afc1d7}
+td button{border:none;padding:0;color:#ccd9e9}
+td .arrow{color:#7992b0;padding:0 9px}
+#notice{background:#192841;border:1px solid #335079;color:#d9e8ff;border-radius:9px;padding:11px 16px;margin-bottom:16px}
+#notice.error{background:#38212d;border-color:#733644;color:#ffb1bc}
+footer{display:flex;justify-content:space-between;gap:12px;margin-top:16px;color:#8b9db4;font-size:12px}
+@media(max-width:1160px){.tabs button{padding:12px 10px;gap:9px}.tabs strong{font-size:13px}.tabs small{font-size:11px}.pic{width:31px;height:34px}.wrap{width:95%}.legend{gap:12px}.tools .small{display:none}.workspace{grid-template-columns:minmax(0,1fr) 326px;gap:13px}td,th{padding:12px 14px}}
+@media(max-width:950px){.workspace{grid-template-columns:1fr}.tabs{grid-template-columns:repeat(3,1fr)}.canvas{min-height:380px}.wrap{width:92%}.detail{padding:16px 20px}.title{margin:22px 0 16px}.panelhead{padding:12px 16px}.legend{justify-content:center}.legend .spacer{display:none}.tabs button{min-height:65px}}
+@media(max-width:630px){.tabs{grid-template-columns:1fr 1fr;gap:8px}.tabs button:last-child{grid-column:1/-1;min-height:44px;justify-content:center}.tabs button:last-child small{display:none}.tabs button:last-child .pic{height:20px;background:none}.tabs button{padding:10px 8px}.tabs strong{font-size:12px}.tabs small{font-size:11px}.tabs button[aria-pressed=true]:after{display:none}.pic{width:24px;background:none}.pic .ico{width:19px}.panelhead h2{font-size:14px;gap:5px}.chip{font-size:11px;padding:4px 7px}.chip .ico,.hide-small,.divider{display:none}header .wrap{gap:14px;height:56px}.brand{font-size:18px}.brand>svg{width:26px}.state{font-size:11px}.canvas{min-height:320px}.legend{font-size:11px;gap:9px;padding:12px 8px}.title{flex-wrap:wrap}.tools{gap:3px}.tools button{width:27px;height:27px}.panelhead{padding:10px 12px;min-height:51px}footer{flex-wrap:wrap}#activity .small{display:none}.title h1{font-size:22px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<symbol id="qr" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h4M14 20v1h3m4 0v-1m0-6h-1"/></symbol>
+<symbol id="phone" viewBox="0 0 24 24"><rect x="4" y="2" width="13" height="20" rx="2"/><path d="M9 18h3m8-12v5m0 3v.2M9 5h3"/></symbol>
+<symbol id="msg" viewBox="0 0 24 24"><path d="M20 17H9l-6 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10q0 2-1 2ZM12 6v4m0 3v.2"/></symbol>
+<symbol id="net" viewBox="0 0 24 24"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="18" r="3"/><circle cx="19" cy="18" r="3"/><path d="m10.5 7.5-4 8m7-8 4 8M8 18h8"/></symbol>
+<symbol id="retry" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></symbol>
+<symbol id="link" viewBox="0 0 24 24"><path d="M7 17 19 5M7 5h12v12"/></symbol>
+<symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+<symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+<symbol id="fit" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6M9 21H3v-6"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 6"/></symbol>
+<symbol id="block" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M5.7 5.7 18.3 18.3"/></symbol>
+<symbol id="time" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></symbol>
+<symbol id="bolt" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 10-13h-8z"/></symbol>
+<symbol id="user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></symbol>
+<symbol id="bank" viewBox="0 0 24 24"><path d="M2 9 12 3l10 6H2Zm3 3v6m5-6v6m4-6v6m5-6v6M3 21h18"/></symbol>
+<symbol id="exit" viewBox="0 0 24 24"><path d="M12 3H4v18h8m-3-9h13m-6-6 6 6-6 6"/></symbol>
+<symbol id="lab" viewBox="0 0 24 24"><path d="M9 3h6m-5 0v7L4 20q0 1 2 1h12q2 0 2-1l-6-10V3M8 14h8"/></symbol>
+<symbol id="list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5"/></symbol>
+</defs></svg>
+<header><div class="wrap">
+<div class="brand"><svg viewBox="0 0 36 40" fill="none" aria-hidden="true"><path d="M18 2 33 8v11q0 12-15 19Q3 31 3 19V8Z" stroke="#43dfbb" stroke-width="2.6" fill="#143738"/><path d="m10 25 8-16 8 16m-12-5h8" stroke="#57efcc" stroke-width="3" stroke-linejoin="round"/></svg><span>Aegis<span>Fraud</span></span></div>
+<span class="divider"></span><span class="hide-small small">Investigación de transacciones</span><span class="spacer"></span>
+<span class="state" id="state"><i class="dot"></i><span id="status" role="status">Conectando</span></span>
+<span class="divider"></span><a class="flex api" href="/docs" target="_blank" rel="noopener">API <svg class="ico"><use href="#link"/></svg></a>
+</div></header>
+<main class="wrap">
+<div class="title"><h1>Consola antifraude</h1><span class="chip"><svg class="ico"><use href="#lab"/></svg>Simulación · Datos sintéticos</span></div>
+<div id="tabs" class="tabs" role="group" aria-label="Simulaciones"></div>
+<div id="notice" hidden role="status"></div>
+<div class="workspace">
+<section class="panel map">
+<div class="panelhead"><h2><svg class="ico"><use href="#net"/></svg>Grafo de transferencias</h2>
+<div class="tools"><span class="small">Ventana de 10 min</span><button id="minusBtn" aria-label="Alejar"><svg class="ico"><use href="#minus"/></svg></button><button id="plusBtn" aria-label="Acercar"><svg class="ico"><use href="#plus"/></svg></button><button id="fitBtn" aria-label="Ajustar vista"><svg class="ico"><use href="#fit"/></svg></button></div></div>
+<div class="canvas"><svg id="graph" role="group" aria-label="Flujo de fondos. Selecciona una operación para investigarla."></svg></div>
+<div class="legend"><span><i class="dot" style="color:var(--blue)"></i><b id="sourceLabel" style="font-weight:400">Víctima</b></span><span><i class="dot" style="color:var(--amber)"></i><b id="targetLabel" style="font-weight:400">Cuenta mula</b></span><span id="outKey"><i class="dot" style="color:var(--red)"></i>Retiro</span><i class="spacer"></i><span><i class="wire"></i>Liquidada</span><span><i class="wire cut"></i>Bloqueada</span></div>
+</section>
+<aside class="panel" aria-label="Inspección de la decisión">
+<div class="panelhead"><h2>Decisión del motor</h2><span id="decision"></span></div>
+<div class="detail"><div class="row"><h3>Score del modelo</h3><div class="flex clock" title="Latencia del scoring y la escritura en SQLite, sin transporte HTTP"><svg class="ico"><use href="#time"/></svg><span id="latency">— ms</span></div></div>
+<div class="number" id="score">—</div>
+<div class="scale"><div id="bar"></div><div id="marker"></div></div>
+<div class="row small"><span>LightGBM</span><span id="threshold"></span></div></div>
+<div class="detail"><h3 id="rulesTitle">Reglas activadas</h3><div id="rules"></div></div>
+<div class="detail"><div class="row"><h3>Factores de riesgo</h3><span class="small">TreeSHAP</span></div><div id="factors"></div></div>
+</aside>
+</div>
+<section class="panel" id="activity">
+<div class="panelhead"><h2><svg class="ico"><use href="#list"/></svg>Registro de operaciones<span id="count" class="counter">0</span></h2><span class="small">Selecciona una fila para inspeccionar la decisión</span></div>
+<div class="scroll"><table><thead><tr><th>Hora simulada</th><th>Transacción</th><th>Origen → Destino</th><th>Monto</th><th>Score</th><th>Estado</th><th>Latencia</th></tr></thead><tbody id="rows"></tbody></table></div>
+</section>
+<footer><span id="model"></span><span>Montos en BOB · Hora local UTC−4 · v0.3.0</span></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const icon=(id)=>'<svg class="ico" aria-hidden="true"><use href="#'+id+'"/></svg>';
+const safe=v=>String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const label={V1:'Víctima 1',V2:'Víctima 2',V3:'Víctima 3',V4:'Víctima 4',A:'Mula A',B:'Mula B',OUT:'Retiro',CLIENT:'Cliente',SHOP:'Comercio',NEW:'Cuenta nueva'};
+const scenarios=[
+ ['qr','qr','Transferencia QR','Normal','Transferencia QR Normal'],
+ ['ato','phone','Account Takeover','Dispositivo nuevo','Ataque Account Takeover (Dispositivo nuevo)'],
+ ['smishing','msg','Estafa Smishing','Vaciado rápido','Estafa Smishing (Vaciado rápido)'],
+ ['ring','net','Red de cuentas mula','Multi-Hop Ring','Red de Cuentas Mula (Multi-Hop Ring)'],
+ ['retry','retry','Reintento idempotente','Repetir selección','Reintento Idempotente']
+];
+const ruleText={
+ velocity:['Alta velocidad','Cuatro o más intentos de salida en dos minutos.'],
+ device_amount:['Dispositivo y monto','Dispositivo nuevo y monto de al menos seis veces la mediana.'],
+ rapid_forwarding:['Concentración de fondos','Créditos liquidados de al menos tres cuentas en diez minutos.'],
+ multi_hop:['Cadena de tres saltos','Cuatro cuentas enlazadas en menos de diez minutos.'],
+ fan_out:['Dispersión rápida','Salida hacia tres o más destinos tras recibir fondos.']
+};
+let scenario='',ops=[],selected=-1,busy=false,zoom=1,dx=0,dy=0;
+const role=id=>id.split('-')[0];
+const money=n=>'Bs '+(n/100).toLocaleString('es-BO',{minimumFractionDigits:2,maximumFractionDigits:2});
+const percent=x=>(x*100).toFixed(2).replace('.',',');
+const latency=op=>op.elapsed_ms.toFixed(2).replace('.',',')+' ms';
+const badge=(op,ledger=false)=>'<span class="badge '+(op.settled?'':'block')+'">'+
+ icon(op.settled?'check':'block')+(op.settled?(ledger?'Liquidada':'Aprobada'):'Bloqueada')+'</span>';
+function explain(f,tx){
+ const n=(f.explanation.match(/[\d.]+/)||[''])[0].replace('.',',');
+ const descriptions={
+  amount_bob:'Monto de '+money(tx.amount_minor),
+  first_payment:f.explanation.startsWith('No')?'Primer pago al destinatario':'Destinatario habitual',
+  sender_sources_10m:'Recibió fondos de '+n+' cuentas en 10 min',
+  payee_sources_10m:'Destino con '+n+' remitentes en 10 min',
+  amount_ratio:n?'Monto de '+n+' veces la mediana':'Sin referencia de monto',
+  payee_attempts:n+' cuentas intentaron pagar al destino',
+  young_payee:f.explanation.includes('under')?'Destinatario con menos de 7 días':'Destinatario con al menos 7 días',
+  history_size:n+' pagos previos en el perfil',
+  qr:tx.channel==='qr'?'Canal de pago QR':'Transferencia bancaria',
+  unusual_hour:f.explanation.startsWith('No recent')?'Horario fuera del patrón':'Horario sin anomalía confirmada',
+  unfamiliar_device:f.explanation.startsWith('Unseen')?'Dispositivo nuevo':f.explanation.startsWith('No')?'Sin historial de dispositivo':'Dispositivo habitual',
+  drain_10m:'Salida acumulada del '+n+' % del saldo',
+  outgoing_2m:n+' intentos previos en dos minutos',
+  fan_out:n+' destinos tras recibir fondos',
+  night:f.explanation.startsWith('Between')?'Operación de madrugada':'Fuera de la madrugada',
+  chain:f.explanation.startsWith('Third')?'Tercer salto en una cadena rápida':'Sin cadena rápida'
+ };
+ return descriptions[f.code]||f.explanation;
+}
+function inspect(op){
+ const s=op.score,r=s.triggered_rules,f=s.top_model_factors;
+ $('decision').innerHTML=badge(op);
+ $('score').innerHTML=percent(s.model_score)+'<em>%</em>';
+ $('latency').textContent=latency(op);
+ $('threshold').textContent='Umbral '+Math.round(s.threshold*100)+' %';
+ $('marker').style.left=(100*s.threshold)+'%';
+ $('bar').style.width=(100*s.model_score)+'%';
+ $('bar').style.background=s.model_score>=s.threshold?'var(--red)':'var(--mint)';
+ $('rulesTitle').textContent='Reglas activadas ('+r.length+')';
+ $('rules').innerHTML=r.map(v=>{
+  const [title,desc]=ruleText[v.code]||[v.code,v.explanation];
+  return '<div class="rule">'+icon('bolt')+'<div><b>'+safe(title)+'</b><span>'+safe(desc)+'</span></div></div>';
+ }).join('')||'<div class="small">'+(op.settled?'Sin coincidencias. Score inferior al umbral.':'Bloqueo por score del modelo sobre el umbral.')+'</div>';
+ const max=Math.max(...f.map(v=>v.log_odds_contribution),0.01);
+ $('factors').innerHTML=f.map(v=>'<div class="factor"><div class="row"><span>'+safe(explain(v,op.transfer))+'</span><span class="mono">+'+
+ v.log_odds_contribution.toFixed(2).replace('.',',')+'</span></div><div class="track"><i style="width:'+(100*v.log_odds_contribution/max)+'%"></i></div></div>').join('')+
+ '<p class="small">'+(f.length?'Contribuciones positivas al score en log-odds.':'Sin contribuciones positivas.')+'</p>';
+ $('model').textContent='LightGBM · Modelo '+s.model_version+'  /  '+s.transaction_id;
+}
+const graph=$('graph');
+const palette={blue:'#76aeff',gold:'#ffc06b',red:'#ff7886',mint:'#43dfbb'};
+function diagram(){
+ if(!ops.length)return;
+ const compact=graph.clientWidth<550,ring=scenario==='ring';
+ const width=compact?400:840,height=compact?(ring?480:320):392;
+ const coords=ring?(compact?
+  {V1:[72,52],V2:[328,52],A:[200,180],V3:[47,233],V4:[353,233],B:[200,320],OUT:[200,422]}:
+  {V1:[80,76],V2:[80,298],A:[278,184],V3:[423,51],V4:[423,316],B:[543,184],OUT:[753,184]}):
+  (compact?{CLIENT:[75,130],SHOP:[325,130],NEW:[325,130]}:
+   {CLIENT:[197,166],SHOP:[643,166],NEW:[643,166]});
+ graph.setAttribute('viewBox','0 0 '+width+' '+height);
+ graph.parentElement.style.minHeight=compact&&ring?'425px':compact?'285px':'345px';
+ graph.style.touchAction=zoom>1?'none':'pan-y';
+ $('sourceLabel').textContent=ring?'Víctima':'Cliente';
+ $('targetLabel').textContent=ring?'Cuenta mula':'Destinatario';
+ $('outKey').style.display=ring?'':'none';
+ const S=compact?24:29;
+ const nodes=new Set();
+ let links='';
+ ops.forEach((op,i)=>{
+  const tx=op.transfer,a=role(tx.sender),b=role(tx.recipient);
+  nodes.add(a);nodes.add(b);
+  const [x,y]=coords[a],[u,v]=coords[b],len=Math.hypot(u-x,v-y);
+  const nx=(u-x)/len,ny=(v-y)/len;
+  const path='M'+(x+nx*(S+6))+' '+(y+ny*(S+6))+'L'+(u-nx*(S+12))+' '+(v-ny*(S+12));
+  const color=op.settled?palette.mint:palette.red;
+  const chosen=selected===i;
+  const price=money(tx.amount_minor).replace(/[.,]00$/,'');
+  const mx=(x+u)/2+(compact&&nx===0?56:0);
+  const my=(y+v)/2+(compact?(nx===0?-9:ring?3:-4):a==='V3'?7:-4);
+  links+='<g class="link" data-edge="'+i+'" role="button" tabindex="0" aria-label="'+label[a]+' a '+label[b]+', '+price+'">'+
+    '<path d="'+path+'" stroke="transparent" stroke-width="22"/>'+
+    '<path class="wire" d="'+path+'" fill="none" stroke="'+color+'" stroke-opacity="'+(chosen?1:.72)+'" stroke-width="'+(chosen?2.7:1.7)+'" '+(op.settled?'':'stroke-dasharray="7 6"')+'/>'+
+    '<path d="M-9 -5 1 0 -9 5Z" fill="'+color+'" transform="translate('+(u-nx*(S+9))+' '+(v-ny*(S+9))+') rotate('+(180*Math.atan2(v-y,u-x)/Math.PI)+')"/>'+
+    (op.settled?'<path d="'+path+'" class="moving" stroke="'+color+'" stroke-linecap="round" stroke-width="3" stroke-dasharray="2 30"/>':'')+
+    '<g transform="translate('+mx+' '+my+')"><rect x="-38" y="-12" rx="6" width="76" height="24" fill="#142130" stroke="'+(chosen?color:'#32475e')+'"/>'+
+    '<text class="amount" y="4">'+price+'</text></g></g>';
+ });
+ let people='';
+ nodes.forEach(k=>{
+  const [x,y]=coords[k],out=k==='OUT',account=['A','B','SHOP','NEW'].includes(k);
+  const color=out?palette.red:account?palette.gold:palette.blue;
+  const glyph=out?'exit':account?'bank':'user';
+  const active=[role(ops[selected].transfer.sender),role(ops[selected].transfer.recipient)].includes(k);
+  const name=k==='NEW'&&scenario==='ato'?'Tercero':label[k];
+  people+='<g class="node" transform="translate('+x+' '+y+')" data-node="'+k+'">'+
+   '<circle r="'+(S+6)+'" fill="'+color+'" fill-opacity=".08" stroke="'+color+'" stroke-opacity="'+(active?.4:.15)+'"/>'+
+   '<circle class="core" r="'+S+'" fill="#0d1724" stroke="'+color+'" stroke-width="1.8"/>'+
+   '<circle r="'+S+'" fill="'+color+'" fill-opacity=".13"/>'+
+   '<use x="-13" y="-13" width="26" height="26" stroke="'+color+'" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" href="#'+glyph+'"/>'+
+   '<text x="'+(compact&&ring&&account?-43:0)+'" y="'+(S+23)+'">'+name+'</text></g>';
+ });
+ let note='';
+ if(!ring){
+  const tx=ops[0].transfer;
+  const context=scenario==='qr'?'QR · Destino habitual':scenario==='ato'?'Nuevo dispositivo · '+Math.round(tx.amount_minor/9650)+'× la mediana':'Móvil habitual · '+Math.round(tx.amount_minor/tx.available_balance_minor*100)+' % del saldo';
+  note='<text x="'+width/2+'" y="'+(compact?245:293)+'" style="font-size:15px;fill:#bccee3">'+context+'</text>'+
+       '<text x="'+width/2+'" y="'+(compact?268:318)+'" style="font-size:13px;fill:#8da3bc;font-weight:400">Perfil simulado con 12 pagos previos</text>';
+ }
+ graph.innerHTML='<g transform="translate('+(width/2*(1-zoom)+dx)+' '+(height/2*(1-zoom)+dy)+') scale('+zoom+')">'+links+people+note+'</g>';
+ $('minusBtn').disabled=zoom<=1;$('plusBtn').disabled=zoom>=2;
+}
+function select(i){
+ if(!ops[i])return;
+ selected=i;inspect(ops[i]);diagram();
+ document.querySelectorAll('#rows tr').forEach(tr=>tr.classList.toggle('selected',Number(tr.dataset.row)===selected));
+}
+function rows(){
+ $('count').textContent=ops.length;
+ $('rows').innerHTML=ops.map((op,i)=>{
+  const t=op.transfer,a=role(t.sender),b=role(t.recipient);
+  return '<tr data-row="'+i+'"><td class="mono">'+safe(t.timestamp.slice(11,19))+'</td><td><button class="mono">'+safe(t.transaction_id)+'</button></td><td>'+label[a]+'<span class="arrow">→</span>'+(scenario==='ato'?'Tercero':label[b])+'</td><td>'+money(t.amount_minor)+'</td><td>'+percent(op.score.model_score)+' %</td><td>'+badge(op,true)+'</td><td class="mono">'+latency(op)+'</td></tr>';
+ }).reverse().join('');
+}
+function flash(msg,error=false){
+ $('notice').hidden=!msg;$('notice').textContent=msg;$('notice').classList.toggle('error',error);
+}
+function status(text,off=false){
+ $('status').textContent=text;$('state').classList.toggle('off',off);
+}
+async function* stream(response){
+ const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+ let remaining='';
+ while(true){
+  const {done,value}=await reader.read();
+  if(done)break;
+  const lines=(remaining+value).split('\n');
+  remaining=lines.pop();
+  for(const line of lines)if(line.trim())yield JSON.parse(line);
+ }
+ if(remaining.trim())yield JSON.parse(remaining);
+}
+async function simulate(key){
+ if(busy)return;
+ const retry=key==='retry',prev=ops[selected];
+ if(retry&&!prev)return;
+ busy=true;flash('');status('Procesando…');
+ const buttons=[...$('tabs').children];
+ buttons.forEach(b=>b.disabled=true);
+ try{
+  const url=retry?'/ui/retry/'+encodeURIComponent(prev.transfer.transaction_id):'/ui/demo/'+key;
+  const response=await fetch(url,{method:'POST',signal:AbortSignal.timeout(15000)});
+  if(!response.ok)throw Error(String(response.status));
+  if(retry){
+   const data=await response.json();
+   if(!data.replayed||JSON.stringify(data.score)!==JSON.stringify(prev.score))throw Error('retry');
+   flash('Reintento verificado · '+data.transfer.transaction_id+' · Misma decisión, sin duplicar movimientos. '+latency(data));
+  }else{
+   scenario=key;ops=[];zoom=1;dx=dy=0;
+   buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.key===scenario)));
+   for await(const op of stream(response)){
+    if(ops.length&&!matchMedia('(prefers-reduced-motion: reduce)').matches)await new Promise(resolve=>setTimeout(resolve,200));
+    ops.push(op);rows();select(ops.length-1);
+   }
+  }
+  status('Motor activo');
+ }catch(e){
+  status('Sin conexión',true);
+  flash(e.message==='404'?'El caso ha expirado. Ejecuta otra simulación.':'No se pudo verificar la operación. Revisa el servidor y vuelve a intentarlo.',true);
+ }finally{
+  busy=false;buttons.forEach(b=>b.disabled=b.dataset.key==='retry'&&!ops.length);
+ }
+}
+for(const [key,glyph,title,sub,full] of scenarios){
+ const b=document.createElement('button');
+ b.dataset.key=key;b.setAttribute('aria-label',full);b.title=full;
+ b.innerHTML='<span class="pic">'+icon(glyph)+'</span><span><strong>'+title+'</strong><small>'+sub+'</small></span>';
+ b.onclick=()=>simulate(key);$('tabs').append(b);
+}
+$('rows').onclick=e=>{const tr=e.target.closest('tr');if(tr&&!busy){flash('');select(Number(tr.dataset.row));}};
+let drag=null,moved=false;
+graph.onpointerdown=e=>{
+ moved=false;
+ if(zoom>1)drag=[e.clientX,e.clientY,dx,dy];
+};
+graph.onpointermove=e=>{
+ if(!drag)return;
+ const ratio=graph.viewBox.baseVal.width/graph.clientWidth;
+ const x=e.clientX-drag[0],y=e.clientY-drag[1];
+ if(Math.hypot(x,y)<4)return;
+ moved=true;dx=drag[2]+x*ratio;dy=drag[3]+y*ratio;diagram();
+};
+window.addEventListener('pointerup',()=>drag=null);
+graph.onpointercancel=()=>drag=null;
+graph.onclick=e=>{
+ if(moved||busy)return;
+ const edge=e.target.closest('[data-edge]'),node=e.target.closest('[data-node]');
+ if(edge||node)flash('');
+ if(edge)select(Number(edge.dataset.edge));
+ if(node)select(ops.findLastIndex(o=>[role(o.transfer.sender),role(o.transfer.recipient)].includes(node.dataset.node)));
+};
+graph.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();moved=false;graph.onclick(e);}};
+$('plusBtn').onclick=()=>{zoom=Math.min(zoom+.25,2);diagram();};
+$('minusBtn').onclick=()=>{zoom=Math.max(zoom-.25,1);if(zoom===1)dx=dy=0;diagram();};
+$('fitBtn').onclick=()=>{zoom=1;dx=dy=0;diagram();};
+window.addEventListener('resize',diagram);
+simulate('ring');
+</script>
+</body>
+</html>

@@ -5,10 +5,12 @@ import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from .demo import Demo, dashboard
 from .engine import DEFAULT_MODEL, Artifact, Engine
 from .features import OutOfOrder
 from .schema import Score, Settlement, Transfer
@@ -19,16 +21,24 @@ def create_app(model_path: Path = DEFAULT_MODEL, db_path: Path | None = None) ->
     store: AsyncLedger
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         nonlocal store
         path = db_path or Path(os.environ.get("AEGIS_DB", "artifacts/aegis.sqlite3"))
-        store = await AsyncLedger.open(path, Engine(Artifact.load(model_path)))
+        artifact = Artifact.load(model_path)
+        store = await AsyncLedger.open(path, Engine(artifact))
         try:
-            yield
+            with TemporaryDirectory(prefix="aegis-demo-") as folder:
+                sandbox = await AsyncLedger.open(Path(folder) / "demo.sqlite3", Engine(artifact))
+                application.state.demo = Demo(sandbox)
+                try:
+                    yield
+                finally:
+                    await sandbox.close()
         finally:
             await store.close()
 
-    app = FastAPI(title="Aegis-Fraud", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="Aegis-Fraud", version="0.3.0", lifespan=lifespan)
+    app.include_router(dashboard())
 
     @app.exception_handler(sqlite3.Error)
     async def unavailable(_: Request, exc: sqlite3.Error) -> JSONResponse:

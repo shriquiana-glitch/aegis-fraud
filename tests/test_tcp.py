@@ -12,6 +12,7 @@ import pytest
 import uvicorn
 
 from aegis_fraud.api import create_app
+from aegis_fraud.demo import Operation
 from aegis_fraud.schema import Score
 
 
@@ -128,5 +129,49 @@ def test_concurrent_idempotency(model_path: Path, tmp_path: Path) -> None:
         }
         counts = dict(db.execute("SELECT kind,count(*) FROM events GROUP BY kind"))
         assert counts == {"settle": 1, "score": 9}
+    finally:
+        db.close()
+
+
+@pytest.mark.tcp
+def test_dashboard_stream_and_isolation(model_path: Path, tmp_path: Path) -> None:
+    path = tmp_path / "real.sqlite3"
+    with live(model_path, path) as client:
+        page = client.get("/ui")
+        assert page.status_code == 200
+        assert "text/html" in page.headers["content-type"]
+        assert "connect-src 'self'" in page.headers["content-security-policy"]
+        assert 'id="graph"' in page.text and "<script src=" not in page.text
+        assert client.post("/ui/demo/unknown").status_code == 422
+        assert client.post("/ui/retry/missing").status_code == 404
+        cases: dict[str, list[Operation]] = {}
+        for name in ("qr", "ato", "smishing", "ring"):
+            with client.stream("POST", f"/ui/demo/{name}") as response:
+                assert response.status_code == 200
+                assert "ndjson" in response.headers["content-type"]
+                cases[name] = [
+                    Operation.model_validate_json(line) for line in response.iter_lines()
+                ]
+            for event in cases[name]:
+                assert event.elapsed_ms >= 0
+                assert event.transfer.transaction_id == event.score.transaction_id
+                assert event.settled == (event.score.decision == "allow")
+                assert not event.replayed
+        assert len(cases["ring"]) == 6
+        assert cases["qr"][0].settled
+        assert "device_amount" in {r.code for r in cases["ato"][0].score.triggered_rules}
+        smish = cases["smishing"][0].transfer
+        assert smish.device == "usual-phone" and smish.available_balance_minor
+        assert smish.amount_minor / smish.available_balance_minor > 0.95
+        for original in (cases["qr"][0], cases["ato"][0], cases["ring"][-1]):
+            route = f"/ui/retry/{original.transfer.transaction_id}"
+            repeated = Operation.model_validate(client.post(route).raise_for_status().json())
+            assert repeated.replayed and repeated.score == original.score
+            assert repeated.settled == original.settled
+        assert client.post("/v1/settle", json=confirmation(smish.transaction_id)).status_code == 404
+    db = sqlite3.connect(path)
+    try:
+        assert db.execute("SELECT count(*) FROM events").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM balances").fetchone() == (0,)
     finally:
         db.close()

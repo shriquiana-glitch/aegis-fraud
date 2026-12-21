@@ -1,4 +1,4 @@
-name: Phase 2 checks
+name: CI
 on: [push, pull_request]
 permissions:
   contents: read
@@ -16,3 +16,5 @@ jobs:
       - run: uv run --locked mypy --strict
       - run: uv run --locked pytest
       - run: uv run --locked aegis-train
+      - name: Smoke-test concurrent scoring and chart generation
+        run: uv run --locked python benchmarks/load_test.py --clients 2 --warmup 4 --requests 20 --output artifacts/smoke
