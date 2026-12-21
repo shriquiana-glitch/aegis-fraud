@@ -32,6 +32,10 @@ def generate(seed: int = 42, days: int = 40, daily: int = 1500) -> Iterator[Even
     typical = [rng.lognormvariate(4.6, 0.75) for _ in customers]
     devices = [f"phone-{i}" for i in customers]
     sequence = 0
+    # Independent draws preserve the phase 1 stream and its chronological split.
+    context = Random(seed + 9137)
+    opened: dict[str, datetime] = {}
+    baselines = {f"user-{i}": typical[i] for i in customers}
 
     def payment(i: int, multiplier: float = 1.0) -> int:
         return max(100, round(100 * typical[i] * rng.lognormvariate(0, 0.85) * multiplier))
@@ -141,4 +145,23 @@ def generate(seed: int = 42, days: int = 40, daily: int = 1500) -> Iterator[Even
                             "mule" if scam else "legitimate",
                         )
 
-        yield from sorted(events, key=lambda event: event.transfer.timestamp)
+        for event in sorted(events, key=lambda event: event.transfer.timestamp):
+            tx = event.transfer
+            if tx.recipient not in opened:
+                # New collectors are more common in scams, but both cohorts overlap.
+                recent = 0.8 if event.scenario == "smishing" else 0.17
+                age = (
+                    context.randrange(7) if context.random() < recent else context.randrange(7, 730)
+                )
+                opened[tx.recipient] = tx.timestamp - timedelta(days=age, minutes=10)
+            # Snapshot of external funds, drawn from the sender's spending scale.
+            typical_minor = baselines.get(tx.sender, 250.0) * 100
+            available = round(typical_minor * context.lognormvariate(2, 0.9))
+            balance = max(available, round(tx.amount_minor * context.uniform(1, 1.25)))
+            enriched = tx.model_copy(
+                update={
+                    "recipient_created_at": opened[tx.recipient],
+                    "available_balance_minor": balance,
+                }
+            )
+            yield Event(enriched, event.scenario)

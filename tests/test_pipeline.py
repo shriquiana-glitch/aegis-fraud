@@ -1,5 +1,4 @@
 import json
-from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 
@@ -7,7 +6,7 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from aegis_fraud.engine import Artifact, Conflict, Engine
+from aegis_fraud.engine import Artifact, Engine
 from aegis_fraud.features import History, OutOfOrder
 from aegis_fraud.schema import Transfer
 from aegis_fraud.synthetic import START, generate
@@ -41,20 +40,23 @@ def test_generator() -> None:
 def test_graph_counts_distinct_senders_and_expires_repeats() -> None:
     history = History()
     for tx in [attempt(0), attempt(1), attempt(2, "c"), attempt(3, "d")]:
-        history.record(tx)
+        history.attempt(tx)
+        history.settle(tx, tx.timestamp)
     candidate = history.read(attempt(600, "b", "e"))
     assert candidate.sender_sources_10m == 3
     assert [r.code for r in candidate.rules()] == ["rapid_forwarding"]
     assert history.read(attempt(601, "b", "e")).sender_sources_10m == 2
     assert history.read(attempt(603, "b", "e")).rules() == []
-    assert len(history.graph) == 0
+    assert len(history.graph.network) == 0
 
 
 def test_velocity_device_and_amount_boundaries() -> None:
     history = History()
     assert history.read(attempt(0)).history_size == 0
     for second in range(5):
-        history.record(attempt(second))
+        tx = attempt(second)
+        history.attempt(tx)
+        history.settle(tx, tx.timestamp)
     tx = attempt(5).model_copy(update={"device": "tablet", "amount_minor": 9000})
     assert [r.code for r in history.read(tx).rules()] == ["velocity", "device_amount"]
     assert history.read(attempt(122)).outgoing_2m == 2
@@ -97,8 +99,11 @@ def test_online_matches_native_predictions(model_path: Path) -> None:
     for event in generate(seed=16, days=1, daily=200):
         tx = event.transfer
         rows.append(history.read(tx))
-        history.record(tx)
-        results.append(engine.score(tx))
+        result = engine.decide(tx, rows[-1])
+        results.append(result)
+        history.attempt(tx)
+        if result.decision == "allow":
+            history.settle(tx, tx.timestamp)
     expected = engine.model.predict(np.asarray(rows), num_threads=1)
     np.testing.assert_allclose([s.model_score for s in results], expected, atol=1e-12)
     for result in results:
@@ -107,13 +112,3 @@ def test_online_matches_native_predictions(model_path: Path) -> None:
         )
         assert len(result.top_model_factors) <= 3
     assert any(s.top_model_factors for s in results)
-
-
-def test_duplicate_requests_are_atomic(model_path: Path) -> None:
-    engine = Engine(Artifact.load(model_path))
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(engine.score, [attempt(0)] * 10))
-    assert all(r == results[0] for r in results)
-    assert engine.history.read(attempt(1)).outgoing_2m == 1
-    with pytest.raises(Conflict):
-        engine.score(attempt(0, recipient="other"))

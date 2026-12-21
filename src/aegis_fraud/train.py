@@ -20,7 +20,7 @@ from sklearn.metrics import (
 
 from .engine import DEFAULT_MODEL, Artifact
 from .features import Features, History
-from .synthetic import START, generate
+from .synthetic import START, Event, generate
 
 type Labels = NDArray[np.bool_]
 type Scores = NDArray[np.float64]
@@ -34,32 +34,66 @@ def summarize(y: Labels, blocked: Labels) -> dict[str, object]:
     }
 
 
-def choose_threshold(y: Labels, scores: Scores, rules: Labels) -> float:
-    def objective(t: float) -> tuple[float, float]:
-        return float(f1_score(y, rules | (scores >= t), zero_division=0)), t
+def replay(
+    model: lgb.Booster,
+    history: History,
+    events: list[Event],
+    threshold: float,
+    audit: Counter[str] | None = None,
+) -> tuple[Scores, Labels]:
+    """Only allowed transfers settle in the simulated evaluation stream."""
+    scores = np.empty(len(events), dtype=np.float64)
+    blocked = np.zeros(len(events), dtype=np.bool_)
+    for i, event in enumerate(events):
+        tx = event.transfer
+        row = history.read(tx)
+        scores[i] = np.asarray(model.predict(np.asarray([row]), num_threads=1))[0]
+        blocked[i] = bool(row.rules()) or scores[i] >= threshold
+        if audit is not None and event.scenario == "mule":
+            category = (
+                "no_credits"
+                if not row.sender_sources_10m
+                else ("fan_in" if row.sender_sources_10m >= 3 else "one_or_two_sources")
+            )
+            audit[category] += 1
+            if blocked[i]:
+                audit[category + "_blocked"] += 1
+        history.attempt(tx)
+        if not blocked[i]:
+            history.settle(tx, tx.timestamp)
+    return scores, blocked
 
-    return max((i / 100 for i in range(1, 101)), key=objective)
+
+def choose_threshold(model: lgb.Booster, history: History, events: list[Event]) -> float:
+    y = np.asarray([event.fraud for event in events], dtype=np.bool_)
+
+    def objective(t: float) -> tuple[float, float, float]:
+        _, blocked = replay(model, history.fork(), events, t)
+        # Prefer a validation false-positive rate <= 0.30%, then maximize F1.
+        excess = max(0.0, float(blocked[~y].mean()) - 0.003)
+        return -excess, float(f1_score(y, blocked, zero_division=0)), t
+
+    return max((0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.95), key=objective)
 
 
 def train(output: Path, seed: int = 42, days: int = 40, daily: int = 1500) -> dict[str, object]:
     if days < 10:
         raise ValueError("Use at least ten days for chronological splits")
     history = History()
-    rows: list[Features] = []
-    scenarios: list[str] = []
-    offsets: list[int] = []
-    for event in generate(seed, days, daily):
-        tx = event.transfer
-        rows.append(history.read(tx))
-        history.record(tx)
-        scenarios.append(event.scenario)
-        offsets.append((tx.timestamp - START).days)
-
+    events = list(generate(seed, days, daily))
+    offsets = [(event.transfer.timestamp - START).days for event in events]
     a = offsets.index(days * 7 // 10)
     b = offsets.index(days * 8 // 10)
+    scenarios = [event.scenario for event in events]
+    y = np.asarray([event.fraud for event in events], dtype=np.bool_)
+    # Historical training records are treated as completed transfers.
+    rows: list[Features] = []
+    for event in events[:a]:
+        tx = event.transfer
+        rows.append(history.read(tx))
+        history.attempt(tx)
+        history.settle(tx, tx.timestamp)
     x = np.asarray(rows, dtype=np.float64)
-    y = np.asarray(scenarios) != "legitimate"
-    rules = np.asarray([bool(row.rules()) for row in rows[a:]], dtype=np.bool_)
     dataset = lgb.Dataset(x[:a], label=y[:a].astype(int), feature_name=list(Features._fields))
     model = lgb.train(
         {
@@ -77,12 +111,12 @@ def train(output: Path, seed: int = 42, days: int = 40, daily: int = 1500) -> di
         dataset,
         num_boost_round=90,
     )
-    validation = np.asarray(model.predict(x[a:b], num_threads=1))
-    threshold = choose_threshold(y[a:b], validation, rules[: b - a])
+    threshold = choose_threshold(model, history, events[a:b])
     artifact = Artifact(threshold=threshold, model=model.model_to_string())
+    _, validation = replay(model, history, events[a:b], threshold)
     test = y[b:]
-    scores = np.asarray(model.predict(x[b:], num_threads=1))
-    blocked = rules[b - a :] | (scores >= threshold)
+    audit: Counter[str] = Counter()
+    scores, blocked = replay(model, history, events[b:], threshold, audit)
     precision, recall, _ = precision_recall_curve(test, scores)
     report: dict[str, object] = {
         "version": artifact.version,
@@ -91,6 +125,8 @@ def train(output: Path, seed: int = 42, days: int = 40, daily: int = 1500) -> di
         "daily": daily,
         "counts": {"train": a, "validation": b - a, "test": len(test)},
         "threshold": threshold,
+        "validation": summarize(y[a:b], validation),
+        "mule_settlement_audit": dict(audit),
         "test_scenarios": dict(Counter(scenarios[b:])),
         "model": {
             **summarize(test, scores >= threshold),

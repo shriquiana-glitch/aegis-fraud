@@ -3,6 +3,8 @@
 import socket
 import threading
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import httpx
 import numpy as np
@@ -13,8 +15,13 @@ from aegis_fraud.synthetic import generate
 
 
 def main() -> None:
+    with TemporaryDirectory() as directory:
+        measure(Path(directory) / "benchmark.sqlite3")
+
+
+def measure(path: Path) -> None:
     samples: list[float] = []
-    server = uvicorn.Server(uvicorn.Config(create_app(), log_level="error"))
+    server = uvicorn.Server(uvicorn.Config(create_app(db_path=path), log_level="error"))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -33,6 +40,14 @@ def main() -> None:
                     response = client.post("/v1/score", json=payload)
                     elapsed = (time.perf_counter_ns() - start) / 1e6
                     response.raise_for_status()
+                    if response.json()["decision"] == "allow":
+                        client.post(
+                            "/v1/settle",
+                            json={
+                                "transaction_id": payload["transaction_id"],
+                                "settled_at": payload["timestamp"],
+                            },
+                        ).raise_for_status()
                     if i >= 100:
                         samples.append(elapsed)
                     if len(samples) == 1000:

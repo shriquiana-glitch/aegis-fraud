@@ -1,0 +1,104 @@
+import sqlite3
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from aegis_fraud.engine import Artifact, Engine
+from aegis_fraud.features import OutOfOrder
+from aegis_fraud.schema import Settlement, Transfer
+from aegis_fraud.store import Conflict, Ledger
+from aegis_fraud.synthetic import START
+
+
+def transfer(txid: str, source: str, target: str, minute: int) -> Transfer:
+    return Transfer(
+        transaction_id=txid,
+        sender=source,
+        recipient=target,
+        timestamp=START + timedelta(hours=10, minutes=minute),
+        channel="qr",
+        device="phone",
+        amount_minor=1500,
+    )
+
+
+def confirm(tx: Transfer) -> Settlement:
+    return Settlement(transaction_id=tx.transaction_id, settled_at=tx.timestamp)
+
+
+def test_rollback_and_restart_with_new_model(model_path: Path, tmp_path: Path) -> None:
+    path = tmp_path / "ledger.sqlite3"
+    artifact = Artifact.load(model_path)
+    ledger = Ledger(path, Engine(artifact))
+    tx = transfer("one", "alice", "bob", 0)
+    try:
+        first = ledger.score(tx)
+        assert first.decision == "allow"
+        ledger.db.execute("""
+            CREATE TRIGGER abort_credit BEFORE INSERT ON balances
+            WHEN NEW.net_minor > 0 BEGIN SELECT RAISE(ABORT,'credit failed'); END
+        """)
+        with pytest.raises(sqlite3.IntegrityError):
+            ledger.settle(confirm(tx))
+        assert ledger.db.execute("SELECT count(*) FROM balances").fetchone() == (0,)
+        assert ledger.db.execute("SELECT count(*) FROM events").fetchone() == (1,)
+        ledger.db.execute("DROP TRIGGER abort_credit")
+        ledger.settle(confirm(tx))
+    finally:
+        ledger.db.close()
+
+    replacement = artifact.model_copy(update={"threshold": 0.00001})
+    restarted = Ledger(path, Engine(replacement))
+    try:
+        assert restarted.engine.version != first.model_version
+        assert restarted.score(tx) == first
+        assert restarted.settle(confirm(tx)) == confirm(tx)
+        assert restarted.history.graph.network.number_of_edges() == 1
+        assert restarted.history.read(tx).outgoing_2m == 1
+        assert dict(restarted.db.execute("SELECT * FROM balances")) == {"alice": -1500, "bob": 1500}
+    finally:
+        restarted.db.close()
+
+
+def test_blocked_and_pending_never_form_chains(model_path: Path, tmp_path: Path) -> None:
+    engine = Engine(Artifact.load(model_path).model_copy(update={"threshold": 1.0}))
+    ledger = Ledger(tmp_path / "flows.sqlite3", engine)
+    try:
+        first = transfer("one", "victim", "a", 0)
+        second = transfer("two", "a", "b", 1)
+        ledger.score(first)
+        ledger.settle(confirm(first))
+        ledger.score(second)
+        with pytest.raises(OutOfOrder):
+            ledger.settle(Settlement(transaction_id="two", settled_at=first.timestamp))
+        pending = ledger.score(transfer("pending", "b", "sink", 2))
+        assert pending.decision == "allow"
+        ledger.settle(
+            Settlement(transaction_id="two", settled_at=START + timedelta(hours=10, minutes=3))
+        )
+        last = transfer("last", "b", "sink", 4)
+        blocked = ledger.score(last)
+        assert [rule.code for rule in blocked.triggered_rules] == ["multi_hop"]
+        with pytest.raises(Conflict):
+            ledger.settle(confirm(last))
+        assert ledger.history.graph.network.number_of_edges() == 2
+        assert "sink" not in ledger.history.graph.network
+        assert ledger.score(last) == blocked
+    finally:
+        ledger.db.close()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"available_balance_minor": 0},
+        {"available_balance_minor": True},
+        {"recipient_created_at": "2026-03-01T00:00:00Z"},
+        {"recipient_created_at": "2023-03-01T00:00:00"},
+    ],
+)
+def test_context_validation(bad: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        Transfer.model_validate({**transfer("one", "alice", "bob", 0).model_dump(), **bad})

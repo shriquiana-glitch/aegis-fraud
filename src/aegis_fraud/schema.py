@@ -19,21 +19,48 @@ class Transfer(BaseModel):
     amount_minor: int = Field(strict=True, gt=0, le=10**11, description="BOB centavos")
     channel: Channel
     timestamp: AwareDatetime
+    recipient_created_at: AwareDatetime | None = None
+    available_balance_minor: int | None = Field(default=None, strict=True, gt=0, le=10**14)
 
-    @field_validator("timestamp", mode="before")
+    @field_validator("timestamp", "recipient_created_at", mode="before")
     @classmethod
     def check_format(cls, value: object) -> object:
-        if isinstance(value, datetime) or (isinstance(value, str) and "T" in value):
+        if (
+            value is None
+            or isinstance(value, datetime)
+            or (isinstance(value, str) and "T" in value)
+        ):
             return value
         raise ValueError("Use an ISO 8601 timestamp with an offset")
 
     @model_validator(mode="after")
     def check_transfer(self) -> Self:
+        if self.recipient_created_at and self.recipient_created_at > self.timestamp:
+            raise ValueError("Payee cannot be created in the future")
         if self.sender == self.recipient:
             raise ValueError("Sender and recipient must differ")
         if not 2000 <= self.timestamp.year <= 2100:
             raise ValueError("Timestamp outside supported range")
         return self
+
+
+class Settlement(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    transaction_id: Identifier
+    settled_at: AwareDatetime
+
+    @field_validator("settled_at", mode="before")
+    @classmethod
+    def check_format(cls, value: object) -> object:
+        return Transfer.check_format(value)
+
+    @field_validator("settled_at")
+    @classmethod
+    def check_year(cls, value: datetime) -> datetime:
+        if not 2000 <= value.year <= 2100:
+            raise ValueError("Timestamp outside supported range")
+        return value
 
 
 class Factor(BaseModel):
