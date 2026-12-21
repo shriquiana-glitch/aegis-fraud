@@ -1,0 +1,52 @@
+[project]
+name = "aegis-fraud"
+version = "0.1.0"
+description = "Explainable real-time fraud scoring for synthetic banking and QR transfers"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "lightgbm>=4.6,<5",
+    "networkx>=3.4,<4",
+    "numpy>=2.1,<3",
+    "pydantic>=2.10,<3",
+    "scikit-learn>=1.6,<2",
+    "uvicorn>=0.34,<1",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28,<1",
+    "mypy>=1.15,<2",
+    "pytest>=8.3,<10",
+    "ruff>=0.11,<1",
+    "types-networkx>=3.4",
+]
+
+[project.scripts]
+aegis-train = "aegis_fraud.train:main"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests", "benchmarks"]
+
+[[tool.mypy.overrides]]
+module = ["sklearn.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = ["tcp: runs a live HTTP server on the loopback interface"]
