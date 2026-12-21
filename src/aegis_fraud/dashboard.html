@@ -84,6 +84,9 @@ main{padding-bottom:30px}
 .badge.block{color:#ff8994;background:#3a202d}
 .badge .ico{width:15px;height:15px}
 .detail{padding:17px 20px}
+#sar{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:15px;padding:10px 7px;border:1px solid #317f75;border-radius:7px;color:var(--mint);background:#102b2e;font-weight:600;font-size:13px}
+#sar:hover{background:#17413e;color:white}
+#sar:not([href]){display:none}
 .detail+.detail{border-top:1px solid var(--line)}
 .number{font-size:36px;letter-spacing:-1.2px;line-height:1.23;font-weight:620}
 .number em{font-size:22px;font-weight:500;font-style:normal;margin-left:2px}
@@ -171,14 +174,15 @@ footer{display:flex;justify-content:space-between;gap:12px;margin-top:16px;color
 <div class="scale"><div id="bar"></div><div id="marker"></div></div>
 <div class="row small"><span>LightGBM</span><span id="threshold"></span></div></div>
 <div class="detail"><h3 id="rulesTitle">Reglas activadas</h3><div id="rules"></div></div>
-<div class="detail"><div class="row"><h3>Factores de riesgo</h3><span class="small">TreeSHAP</span></div><div id="factors"></div></div>
+<div class="detail"><div class="row"><h3>Factores de riesgo</h3><span class="small">TreeSHAP</span></div><div id="factors"></div>
+<a id="sar" download><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Descargar Expediente SAR (JSON)</a></div>
 </aside>
 </div>
 <section class="panel" id="activity">
 <div class="panelhead"><h2><svg class="ico"><use href="#list"/></svg>Registro de operaciones<span id="count" class="counter">0</span></h2><span class="small">Selecciona una fila para inspeccionar la decisión</span></div>
 <div class="scroll"><table><thead><tr><th>Hora simulada</th><th>Transacción</th><th>Origen → Destino</th><th>Monto</th><th>Score</th><th>Estado</th><th>Latencia</th></tr></thead><tbody id="rows"></tbody></table></div>
 </section>
-<footer><span id="model"></span><span>Montos en BOB · Hora local UTC−4 · v0.3.0</span></footer>
+<footer><span id="model"></span><span>Montos en BOB · Hora local UTC−4 · v0.4.0</span></footer>
 </main>
 <script>
 'use strict';
@@ -198,6 +202,7 @@ const ruleText={
  device_amount:['Dispositivo y monto','Dispositivo nuevo y monto de al menos seis veces la mediana.'],
  rapid_forwarding:['Concentración de fondos','Créditos liquidados de al menos tres cuentas en diez minutos.'],
  multi_hop:['Cadena de tres saltos','Cuatro cuentas enlazadas en menos de diez minutos.'],
+ smurfing:['Posible fraccionamiento','Cinco o más remitentes con pagos pequeños similares que suman al menos Bs 500 en diez minutos.'],
  fan_out:['Dispersión rápida','Salida hacia tres o más destinos tras recibir fondos.']
 };
 let scenario='',ops=[],selected=-1,busy=false,zoom=1,dx=0,dy=0;
@@ -224,6 +229,9 @@ function explain(f,tx){
   drain_10m:'Salida acumulada del '+n+' % del saldo',
   outgoing_2m:n+' intentos previos en dos minutos',
   fan_out:n+' destinos tras recibir fondos',
+   split_sources:n+' remitentes de pagos pequeños similares',
+   split_total_bob:'Pagos pequeños similares por Bs '+n,
+   forwarding_ratio:n?'Reenvío del '+n+' % del flujo neto reciente':'Sin ingresos netos recientes',
   night:f.explanation.startsWith('Between')?'Operación de madrugada':'Fuera de la madrugada',
   chain:f.explanation.startsWith('Third')?'Tercer salto en una cadena rápida':'Sin cadena rápida'
  };
@@ -231,6 +239,8 @@ function explain(f,tx){
 }
 function inspect(op){
  const s=op.score,r=s.triggered_rules,f=s.top_model_factors;
+ $('sar').href='/ui/cases/'+encodeURIComponent(s.transaction_id)+'/sar';
+ $('sar').download='SAR-'+s.transaction_id+'.json';
  $('decision').innerHTML=badge(op);
  $('score').innerHTML=percent(s.model_score)+'<em>%</em>';
  $('latency').textContent=latency(op);
@@ -246,7 +256,7 @@ function inspect(op){
  const max=Math.max(...f.map(v=>v.log_odds_contribution),0.01);
  $('factors').innerHTML=f.map(v=>'<div class="factor"><div class="row"><span>'+safe(explain(v,op.transfer))+'</span><span class="mono">+'+
  v.log_odds_contribution.toFixed(2).replace('.',',')+'</span></div><div class="track"><i style="width:'+(100*v.log_odds_contribution/max)+'%"></i></div></div>').join('')+
- '<p class="small">'+(f.length?'Contribuciones positivas al score en log-odds.':'Sin contribuciones positivas.')+'</p>';
+ '<p class="small">'+(f.length?'Contribuciones positivas al score en log-odds.':op.settled?'Explicación disponible en el expediente SAR.':'Sin contribuciones positivas.')+'</p>';
  $('model').textContent='LightGBM · Modelo '+s.model_version+'  /  '+s.transaction_id;
 }
 const graph=$('graph');

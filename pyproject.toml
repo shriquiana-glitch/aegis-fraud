@@ -1,6 +1,6 @@
 [project]
 name = "aegis-fraud"
-version = "0.3.0"
+version = "0.4.0"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Ana Shriqui" }]
@@ -9,6 +9,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115,<1",
+    "httptools>=0.6,<1",
     "lightgbm>=4.6,<5",
     "networkx>=3.4,<4",
     "numpy>=2.1,<3",

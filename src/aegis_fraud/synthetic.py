@@ -9,7 +9,7 @@ from typing import Literal
 from .features import LOCAL
 from .schema import Channel, Transfer
 
-type Scenario = Literal["legitimate", "account_takeover", "smishing", "mule"]
+type Scenario = Literal["legitimate", "account_takeover", "smishing", "mule", "smurfing"]
 START = datetime(2025, 1, 1, tzinfo=LOCAL)
 
 
@@ -17,13 +17,16 @@ START = datetime(2025, 1, 1, tzinfo=LOCAL)
 class Event:
     transfer: Transfer
     scenario: Scenario
+    requires_credit: bool = False
 
     @property
     def fraud(self) -> bool:
         return self.scenario != "legitimate"
 
 
-def generate(seed: int = 42, days: int = 40, daily: int = 1500) -> Iterator[Event]:
+def generate(
+    seed: int = 42, days: int = 40, daily: int = 1500, *, phase3_workload: bool = False
+) -> Iterator[Event]:
     """Generate daily activity and linked episodes, ordered by time of attempt."""
     if days < 1 or daily < 100:
         raise ValueError("Use at least one day and 100 background attempts per day")
@@ -34,6 +37,7 @@ def generate(seed: int = 42, days: int = 40, daily: int = 1500) -> Iterator[Even
     sequence = 0
     # Independent draws preserve the phase 1 stream and its chronological split.
     context = Random(seed + 9137)
+    splits = Random(seed + 5449)
     opened: dict[str, datetime] = {}
     baselines = {f"user-{i}": typical[i] for i in customers}
 
@@ -48,6 +52,7 @@ def generate(seed: int = 42, days: int = 40, daily: int = 1500) -> Iterator[Even
         amount: int,
         channel: Channel,
         scenario: Scenario = "legitimate",
+        funded: bool = False,
     ) -> None:
         nonlocal sequence
         sequence += 1
@@ -63,6 +68,7 @@ def generate(seed: int = 42, days: int = 40, daily: int = 1500) -> Iterator[Even
                     channel=channel,
                 ),
                 scenario,
+                funded,
             )
         )
 
@@ -134,17 +140,55 @@ def generate(seed: int = 42, days: int = 40, daily: int = 1500) -> Iterator[Even
                         "smishing" if scam else "legitimate",
                     )
                 if scam or rng.random() < 0.12:
+                    relay = f"relay-{tag}"
                     for j, share in enumerate((0.56, 0.38)):
+                        target = f"external-{rng.randrange(400)}"
+                        forward = scam and not phase3_workload and j == 0
                         add(
                             start + 220 + j * 40,
                             collector,
-                            f"external-{rng.randrange(400)}",
+                            relay if forward else target,
                             f"device-{collector}",
                             int(total * share),
                             "bank",
                             "mule" if scam else "legitimate",
+                            funded=True,
+                        )
+                        if forward:
+                            add(
+                                start + 320,
+                                relay,
+                                target,
+                                f"device-{relay}",
+                                int(total * share * 0.91),
+                                "bank",
+                                "mule",
+                                funded=True,
+                            )
+
+            if not phase3_workload:
+                # Coordinated small deposits and a benign group collection with varied amounts.
+                for structured in (True, False):
+                    start = splits.randrange(7 * 3600, 21 * 3600)
+                    value = splits.randint(8_000, 22_000)
+                    destination = f"pool-{tag}-{int(structured)}"
+                    for j, payer in enumerate(splits.sample(customers, splits.randint(7, 12))):
+                        amount = (
+                            round(value * splits.uniform(0.92, 1.08))
+                            if structured
+                            else splits.randint(1200, 38_000)
+                        )
+                        add(
+                            start + j * splits.randint(12, 30),
+                            f"user-{payer}",
+                            destination,
+                            devices[payer],
+                            amount,
+                            "qr" if splits.random() < 0.65 else "bank",
+                            "smurfing" if structured else "legitimate",
                         )
 
+        balances: dict[str, int] = {}
         for event in sorted(events, key=lambda event: event.transfer.timestamp):
             tx = event.transfer
             if tx.recipient not in opened:
@@ -158,10 +202,17 @@ def generate(seed: int = 42, days: int = 40, daily: int = 1500) -> Iterator[Even
             typical_minor = baselines.get(tx.sender, 250.0) * 100
             available = round(typical_minor * context.lognormvariate(2, 0.9))
             balance = max(available, round(tx.amount_minor * context.uniform(1, 1.25)))
+            if not phase3_workload:
+                if event.requires_credit:
+                    balance = balances[tx.sender]
+                    if balance < tx.amount_minor:
+                        raise ValueError("Unfunded synthetic leg")
+                    balances[tx.sender] -= tx.amount_minor
+                balances[tx.recipient] = balances.get(tx.recipient, 0) + tx.amount_minor
             enriched = tx.model_copy(
                 update={
                     "recipient_created_at": opened[tx.recipient],
                     "available_balance_minor": balance,
                 }
             )
-            yield Event(enriched, event.scenario)
+            yield Event(enriched, event.scenario, event.requires_credit)

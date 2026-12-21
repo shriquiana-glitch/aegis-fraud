@@ -1,6 +1,5 @@
 """Model artifact and stateful decision policy."""
 
-import math
 from hashlib import sha256
 from pathlib import Path
 
@@ -36,17 +35,43 @@ class Engine:
             raise ValueError("Incompatible feature schema")
         self.threshold = artifact.threshold
         self.version = artifact.version
+        self.artifact = artifact
 
     def decide(self, tx: Transfer, features: Features) -> Score:
+        return self.batch([(tx, features)])[0]
+
+    def batch(self, items: list[tuple[Transfer, Features]]) -> list[Score]:
+        if not items:
+            return []
+        matrix = np.asarray([row for _, row in items], dtype=np.float64)
+        probabilities = np.asarray(self.model.predict(matrix, num_threads=1))
+        decisions = []
+        for (tx, features), raw in zip(items, probabilities, strict=True):
+            probability = float(raw)
+            rules = features.rules()
+            block = bool(rules) or probability >= self.threshold
+            decisions.append(
+                Score(
+                    transaction_id=tx.transaction_id,
+                    decision="block" if block else "allow",
+                    model_score=probability,
+                    threshold=self.threshold,
+                    model_version=self.version,
+                    triggered_rules=rules,
+                    top_model_factors=self.explain(features) if block else [],
+                )
+            )
+        return decisions
+
+    def explain(self, features: Features) -> list[Factor]:
         # LightGBM returns additive log-odds contributions plus the intercept.
         values = np.asarray(
             self.model.predict(
                 np.asarray([features], dtype=np.float64), pred_contrib=True, num_threads=1
             )
         )[0]
-        probability = 1 / (1 + math.exp(-float(values.sum())))
         descriptions = features.describe()
-        factors = [
+        return [
             Factor(
                 code=Features._fields[i],
                 explanation=descriptions[i],
@@ -55,13 +80,3 @@ class Engine:
             for i in np.argsort(-values[:-1])[:3]
             if values[i] > 0
         ]
-        rules = features.rules()
-        return Score(
-            transaction_id=tx.transaction_id,
-            decision="block" if rules or probability >= self.threshold else "allow",
-            model_score=probability,
-            threshold=self.threshold,
-            model_version=self.version,
-            triggered_rules=rules,
-            top_model_factors=factors,
-        )

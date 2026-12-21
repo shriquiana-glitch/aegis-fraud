@@ -1,0 +1,75 @@
+{
+  "version": "6c436ce8608e7e49",
+  "seed": 42,
+  "days": 40,
+  "daily": 1500,
+  "counts": {
+    "train": 42880,
+    "validation": 6126,
+    "test": 12250
+  },
+  "threshold": 0.65,
+  "validation": {
+    "precision": 0.8985507246376812,
+    "recall": 0.7294117647058823,
+    "confusion_matrix": [
+      [
+        6034,
+        7
+      ],
+      [
+        23,
+        62
+      ]
+    ]
+  },
+  "mule_settlement_audit": {
+    "no_credits": 6,
+    "one_or_two_sources": 24,
+    "one_or_two_sources_blocked": 18,
+    "fan_in": 2,
+    "fan_in_blocked": 2,
+    "no_credits_blocked": 1
+  },
+  "test_scenarios": {
+    "legitimate": 12079,
+    "account_takeover": 55,
+    "smishing": 84,
+    "mule": 32
+  },
+  "model": {
+    "precision": 0.9253731343283582,
+    "recall": 0.7251461988304093,
+    "confusion_matrix": [
+      [
+        12069,
+        10
+      ],
+      [
+        47,
+        124
+      ]
+    ],
+    "pr_auc_trapezoidal": 0.8924202102413668,
+    "average_precision": 0.8927145209910717
+  },
+  "hybrid": {
+    "precision": 0.8648648648648649,
+    "recall": 0.7485380116959064,
+    "confusion_matrix": [
+      [
+        12059,
+        20
+      ],
+      [
+        43,
+        128
+      ]
+    ]
+  },
+  "hybrid_recall_by_scenario": {
+    "account_takeover": 0.8727272727272727,
+    "mule": 0.65625,
+    "smishing": 0.7023809523809523
+  }
+}

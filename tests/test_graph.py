@@ -85,3 +85,21 @@ def test_profile_retains_paid_pairs_and_measures_drain() -> None:
     assert row.amount_ratio == pytest.approx(0.3)
     assert not row.unfamiliar_device
     assert h.read(payment(t + 600, "a", "new")).drain_10m == -1
+
+
+def test_smurfing_requires_small_settled_credits_from_distinct_sources() -> None:
+    h = History()
+    for i in range(5):
+        h.attempt(payment(i, f"blocked{i}", "pool", 12000))
+    assert h.read(payment(6, "last", "pool", 12000)).split_sources == 1
+    for i in range(4):
+        record(h, payment(10 + i, f"s{i}", "pool", 12000 + i * 100))
+    record(h, payment(14, "s0", "pool", 12000))
+    assert not h.read(payment(15, "s0", "pool", 12000)).rules()
+    assert not h.read(payment(16, "last", "pool", 30000)).rules()
+    tx = payment(17, "last", "pool", 12000)
+    result = h.read(tx)
+    assert result.split_sources == 5
+    assert result.split_total_bob == 726
+    assert [f.code for f in result.rules()] == ["smurfing"]
+    assert not h.read(payment(615, "last", "pool", 12000)).rules()

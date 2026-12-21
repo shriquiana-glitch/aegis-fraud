@@ -61,7 +61,7 @@ def measure(port: int, clients: int, requests: int, warmup: int, seed: int) -> R
     if not 1 <= clients <= min(requests, warmup):
         raise ValueError("Each client requires at least one warm-up and measured request")
     # One event time avoids out-of-order rejections due to concurrent socket scheduling.
-    events = generate(seed=seed, days=1, daily=max(1500, requests + warmup))
+    events = generate(seed=seed, days=1, daily=max(1500, requests + warmup), phase3_workload=True)
     bodies = []
     for _ in range(requests + warmup):
         tx = next(events).transfer.model_copy(
@@ -131,7 +131,14 @@ def chart(rows: list[Result], path: Path) -> None:
         1, 2, figsize=(12.8, 5.45), dpi=150, gridspec_kw={"width_ratios": [1.5, 1]}
     )
     fig.subplots_adjust(left=0.075, right=0.965, top=0.715, bottom=0.205, wspace=0.22)
-    fig.text(0.05, 0.88, "Concurrent scoring on loopback", size=22, weight="bold", color=navy)
+    fig.text(
+        0.05,
+        0.88,
+        "Concurrent scoring   /   Phase 3 vs Phase 4",
+        size=22,
+        weight="bold",
+        color=navy,
+    )
     fig.text(
         0.05,
         0.813,
@@ -141,7 +148,10 @@ def chart(rows: list[Result], path: Path) -> None:
         color=muted,
     )
     x = np.arange(len(rows))
-    for ax, title in zip(axes, ["Latency (ms)", "Throughput (requests/s)"], strict=True):
+    source = Path(__file__).resolve().parents[1] / "docs" / "benchmark-phase3.json"
+    old = {r["clients"]: Result(**r) for r in json.loads(source.read_text())["results"]}
+    compare = all(r.clients in old and old[r.clients].requests == r.requests for r in rows)
+    for ax, title in zip(axes, ["P99 latency (ms)", "Throughput (requests/s)"], strict=True):
         ax.spines[:].set_visible(False)
         ax.grid(axis="y", color="#e0e8f2", linewidth=0.9)
         ax.set_axisbelow(True)
@@ -150,21 +160,26 @@ def chart(rows: list[Result], path: Path) -> None:
         ax.tick_params(colors=muted, length=0, pad=8)
         ax.set_title(title, loc="left", color=navy, weight="bold", pad=12)
     left, right = axes
-    for label, color in [("p50", "#07887e"), ("p95", "#3465df"), ("p99", "#bc4c24")]:
-        left.plot(
-            x,
-            [getattr(r, label) for r in rows],
-            marker="o",
+    series = [("Phase 4", "#07887e", rows, 0.19 if compare else 0.0)]
+    if compare:
+        series.insert(0, ("Phase 3", "#536ea2", [old[r.clients] for r in rows], -0.19))
+    for label, color, run, offset in series:
+        left.plot(x, [r.p99 for r in run], marker="o", color=color, lw=2.5, label=label)
+        left.annotate(
+            f"{run[-1].p99:.3f}",
+            (x[-1], run[-1].p99),
+            xytext=(-4, 9),
+            textcoords="offset points",
+            ha="right",
+            weight="bold",
             color=color,
-            lw=2.5,
-            label=label.upper(),
         )
+        bars = right.bar(x + offset, [r.rps for r in run], width=0.35, color=color)
+        right.bar_label(bars, fmt="%.0f", padding=5, color=navy, weight="bold", fontsize=9)
     left.axhline(25, ls="--", lw=1.3, color=muted, label="25 ms target")
-    left.set_ylim(0, max(25, max(r.p99 for r in rows)) * 1.16)
+    left.set_ylim(0, max(25, max(r.p99 for _, _, run, _ in series for r in run)) * 1.16)
     left.legend(loc="upper left", bbox_to_anchor=(0, -0.24), ncol=4, frameon=False, fontsize=9)
-    bars = right.bar(x, [r.rps for r in rows], width=0.57, color="#2859b8")
-    right.set_ylim(0, max(r.rps for r in rows) * 1.2)
-    right.bar_label(bars, fmt="%.1f", padding=5, color=navy, weight="bold")
+    right.set_ylim(0, max(r.rps for _, _, run, _ in series for r in run) * 1.2)
     fig.text(0.966, 0.045, "AEGIS-FRAUD    /    LOCAL BENCHMARK", ha="right", size=9, color=muted)
     fig.savefig(path, facecolor="white")
     plt.close(fig)

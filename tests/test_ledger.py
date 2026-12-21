@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from aegis_fraud.cases import reconstruct
 from aegis_fraud.engine import Artifact, Engine
 from aegis_fraud.features import OutOfOrder
 from aegis_fraud.schema import Settlement, Transfer
@@ -34,8 +35,11 @@ def test_rollback_and_restart_with_new_model(model_path: Path, tmp_path: Path) -
     ledger = Ledger(path, Engine(artifact))
     tx = transfer("one", "alice", "bob", 0)
     try:
+        features = ledger.history.read(tx)
         first = ledger.score(tx)
         assert first.decision == "allow"
+        assert not first.top_model_factors
+        expected = ledger.engine.explain(features)
         ledger.db.execute("""
             CREATE TRIGGER abort_credit BEFORE INSERT ON balances
             WHEN NEW.net_minor > 0 BEGIN SELECT RAISE(ABORT,'credit failed'); END
@@ -53,6 +57,10 @@ def test_rollback_and_restart_with_new_model(model_path: Path, tmp_path: Path) -
     restarted = Ledger(path, Engine(replacement))
     try:
         assert restarted.engine.version != first.model_version
+        case = reconstruct(restarted.db, restarted.engine, "one")
+        assert case and case.score.model_version == first.model_version
+        assert case.score.top_model_factors == expected
+        assert not case.graph.settlements
         assert restarted.score(tx) == first
         assert restarted.settle(confirm(tx)) == confirm(tx)
         assert restarted.history.graph.network.number_of_edges() == 1
@@ -60,6 +68,28 @@ def test_rollback_and_restart_with_new_model(model_path: Path, tmp_path: Path) -
         assert dict(restarted.db.execute("SELECT * FROM balances")) == {"alice": -1500, "bob": 1500}
     finally:
         restarted.db.close()
+
+
+def test_group_conflict_and_rollback(model_path: Path, tmp_path: Path) -> None:
+    ledger = Ledger(tmp_path / "group.db", Engine(Artifact.load(model_path)))
+    tx = transfer("one", "a", "b", 1)
+    second = transfer("two", "a", "c", 2)
+    try:
+        ledger.db.execute("""CREATE TRIGGER abort_batch BEFORE INSERT ON events
+              WHEN NEW.txid='two' BEGIN SELECT RAISE(ABORT,'failed'); END""")
+        with pytest.raises(sqlite3.IntegrityError):
+            ledger.score_batch([tx, second])
+        assert ledger.db.execute("SELECT count(*) FROM events").fetchone() == (0,)
+        assert ledger.db.execute("SELECT count(*) FROM evidence").fetchone() == (0,)
+        ledger.db.execute("DROP TRIGGER abort_batch")
+        first, retry, conflict, late, ok = ledger.score_batch(
+            [tx, tx, transfer("one", "a", "c", 1), transfer("late", "a", "b", 0), second]
+        )
+        assert first == retry and ok == ledger.score(second)
+        assert isinstance(conflict, Conflict) and isinstance(late, OutOfOrder)
+        assert ledger.history.read(second).outgoing_2m == 2
+    finally:
+        ledger.db.close()
 
 
 def test_blocked_and_pending_never_form_chains(model_path: Path, tmp_path: Path) -> None:

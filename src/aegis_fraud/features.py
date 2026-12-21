@@ -34,6 +34,9 @@ class Features(NamedTuple):
     fan_out: int
     chain: int
     payee_attempts: int
+    split_sources: int
+    split_total_bob: float
+    forwarding_ratio: float
 
     def describe(self) -> list[str]:
         return [
@@ -67,6 +70,11 @@ class Features(NamedTuple):
             f"{self.fan_out} distinct destinations after recent credits including this request",
             "Third hop of a rapid forwarding chain" if self.chain else "No rapid three-hop chain",
             f"{self.payee_attempts} distinct accounts attempted to pay this payee in ten minutes",
+            f"{self.split_sources} senders of similar small payments including this request",
+            f"Similar small payments including this request total BOB {self.split_total_bob:,.2f}",
+            f"Proposed outflow is {self.forwarding_ratio:.0%} of recent net credits"
+            if self.forwarding_ratio >= 0
+            else "No positive recent net credits",
         ]
 
     def rules(self) -> list[Factor]:
@@ -117,6 +125,16 @@ class Features(NamedTuple):
                     ),
                 )
             )
+        if self.split_sources >= 5 and self.split_total_bob >= 500:
+            matches.append(
+                Factor(
+                    code="smurfing",
+                    explanation=(
+                        f"{self.split_sources} senders of similar small payments totaling BOB "
+                        f"{self.split_total_bob:,.2f} in ten minutes including this request"
+                    ),
+                )
+            )
         return matches
 
 
@@ -128,6 +146,9 @@ class History:
             lambda: deque(maxlen=100)
         )
         self.paid: set[tuple[str, str]] = set()
+        self.medians: dict[str, float] = {}
+        self.devices: dict[str, set[str]] = {}
+        self.hours: dict[str, set[int]] = {}
         self.graph = SettlementGraph()
         self.last: datetime | None = None
 
@@ -137,6 +158,9 @@ class History:
         snapshot.last = self.last
         snapshot.graph = deepcopy(self.graph)
         snapshot.paid = self.paid.copy()
+        snapshot.medians = self.medians.copy()
+        snapshot.devices = self.devices.copy()
+        snapshot.hours = self.hours.copy()
         snapshot.profiles.update({k: v.copy() for k, v in self.profiles.items()})
         snapshot.attempts.update({k: v.copy() for k, v in self.attempts.items()})
         snapshot.targets.update({k: v.copy() for k, v in self.targets.items()})
@@ -151,9 +175,8 @@ class History:
         signals = self.graph.inspect(tx)
         prior = self.profiles[tx.sender]
         hour = tx.timestamp.astimezone(LOCAL).hour
-        unusual = len(prior) >= 10 and all(
-            2 < (hour - o.timestamp.astimezone(LOCAL).hour) % 24 < 22 for o in prior
-        )
+        unusual = len(prior) >= 10 and hour not in self.hours[tx.sender]
+        net = sum(f.amount for f in self.graph.credits.get(tx.sender, ())) - signals.sent
         age = tx.recipient_created_at
         balance = tx.available_balance_minor
         drain = (
@@ -163,10 +186,10 @@ class History:
         )
         return Features(
             tx.amount_minor / 100,
-            tx.amount_minor / median(o.amount_minor for o in prior) if prior else 1.0,
+            tx.amount_minor / self.medians[tx.sender] if prior else 1.0,
             int(tx.channel == "qr"),
             int(hour < 5),
-            int(bool(prior) and all(o.device != tx.device for o in prior)),
+            int(bool(prior) and tx.device not in self.devices[tx.sender]),
             int((tx.sender, tx.recipient) not in self.paid),
             len(prior),
             sum(t > tx.timestamp - BURST for t in self.attempts[tx.sender]),
@@ -178,6 +201,9 @@ class History:
             signals.fan_out,
             signals.chain,
             len({s for t, s in self.targets[tx.recipient] if t > tx.timestamp - WINDOW}),
+            signals.split_sources,
+            signals.split_total / 100,
+            tx.amount_minor / net if net > 0 else -1.0,
         )
 
     def attempt(self, tx: Transfer) -> None:
@@ -189,6 +215,11 @@ class History:
     def settle(self, tx: Transfer, at: datetime) -> None:
         self.check_time(at)
         self.last = at
-        self.profiles[tx.sender].append(tx)
+        recent = self.profiles[tx.sender]
+        recent.append(tx)
+        self.medians[tx.sender] = median(o.amount_minor for o in recent)
+        self.devices[tx.sender] = {o.device for o in recent}
+        hours = {o.timestamp.astimezone(LOCAL).hour for o in recent}
+        self.hours[tx.sender] = {(h + delta) % 24 for h in hours for delta in range(-2, 3)}
         self.paid.add((tx.sender, tx.recipient))
         self.graph.add(tx, at)

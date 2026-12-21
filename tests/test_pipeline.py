@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from aegis_fraud.engine import Artifact, Engine
 from aegis_fraud.features import History, OutOfOrder
 from aegis_fraud.schema import Transfer
 from aegis_fraud.synthetic import START, generate
-from aegis_fraud.train import train
+from aegis_fraud.train import replay, train
 
 
 def attempt(second: int, sender: str = "a", recipient: str = "b") -> Transfer:
@@ -29,7 +30,13 @@ def test_generator() -> None:
     events = list(generate(days=2, daily=300))
     assert events == list(generate(days=2, daily=300))
     assert events != list(generate(seed=3, days=2, daily=300))
-    assert {e.scenario for e in events} == {"legitimate", "account_takeover", "smishing", "mule"}
+    assert {e.scenario for e in events} == {
+        "legitimate",
+        "account_takeover",
+        "smishing",
+        "mule",
+        "smurfing",
+    }
     times = [e.transfer.timestamp for e in events]
     assert times == sorted(times)
     assert len({e.transfer.transaction_id for e in events}) == len(events)
@@ -48,6 +55,27 @@ def test_graph_counts_distinct_senders_and_expires_repeats() -> None:
     assert history.read(attempt(601, "b", "e")).sender_sources_10m == 2
     assert history.read(attempt(603, "b", "e")).rules() == []
     assert len(history.graph.network) == 0
+
+
+def test_forwarding_requires_actual_credits(model_path: Path) -> None:
+    events = list(generate(days=2, daily=300))
+    balances: Counter[str] = Counter()
+    relays = set()
+    for event in events:
+        tx = event.transfer
+        if event.requires_credit:
+            assert tx.available_balance_minor == balances[tx.sender] >= tx.amount_minor
+            balances[tx.sender] -= tx.amount_minor
+            if tx.sender.startswith("relay-"):
+                relays.add(tx.sender)
+        balances[tx.recipient] += tx.amount_minor
+    assert len(relays) == 2
+    engine = Engine(Artifact.load(model_path))
+    audit: Counter[str] = Counter()
+    # With every upstream payment blocked, the simulator must emit no cash-out.
+    _, blocked, scenarios = replay(engine.model, History(), events, 0.0, audit)
+    assert blocked.all() and "mule" not in scenarios
+    assert audit["suppressed_unfunded"] == sum(event.requires_credit for event in events)
 
 
 def test_velocity_device_and_amount_boundaries() -> None:

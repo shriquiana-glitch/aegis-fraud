@@ -77,3 +77,26 @@ class Score(BaseModel):
     model_version: str
     triggered_rules: list[Factor]
     top_model_factors: list[Factor]
+
+
+class CaseEdge(BaseModel):
+    transaction_id: Identifier
+    sender: Identifier
+    recipient: Identifier
+    amount_minor: int
+    settled_at: AwareDatetime
+
+
+class CaseGraph(BaseModel):
+    start_exclusive: AwareDatetime
+    end_inclusive: AwareDatetime
+    accounts: list[str]
+    settlements: list[CaseEdge]
+
+
+class CaseReport(BaseModel):
+    schema_version: Literal["1.0"] = "1.0"
+    transaction: Transfer
+    score: Score
+    score_sequence: int
+    graph: CaseGraph

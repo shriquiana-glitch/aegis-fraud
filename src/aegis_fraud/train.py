@@ -40,13 +40,33 @@ def replay(
     events: list[Event],
     threshold: float,
     audit: Counter[str] | None = None,
-) -> tuple[Scores, Labels]:
+    observed: list[Features] | None = None,
+) -> tuple[Scores, Labels, list[str]]:
     """Only allowed transfers settle in the simulated evaluation stream."""
     scores = np.empty(len(events), dtype=np.float64)
     blocked = np.zeros(len(events), dtype=np.bool_)
-    for i, event in enumerate(events):
+    scenarios: list[str] = []
+    # Each collector and relay starts empty. Only actual settlements fund later legs.
+    balances: Counter[str] = Counter()
+    for event in events:
         tx = event.transfer
+        if event.requires_credit:
+            available = balances[tx.sender]
+            if available <= 0:
+                if audit is not None:
+                    audit["suppressed_unfunded"] += 1
+                continue
+            tx = tx.model_copy(
+                update={
+                    "available_balance_minor": available,
+                    "amount_minor": min(tx.amount_minor, available),
+                }
+            )
+        i = len(scenarios)
+        scenarios.append(event.scenario)
         row = history.read(tx)
+        if observed is not None:
+            observed.append(row)
         scores[i] = np.asarray(model.predict(np.asarray([row]), num_threads=1))[0]
         blocked[i] = bool(row.rules()) or scores[i] >= threshold
         if audit is not None and event.scenario == "mule":
@@ -61,14 +81,16 @@ def replay(
         history.attempt(tx)
         if not blocked[i]:
             history.settle(tx, tx.timestamp)
-    return scores, blocked
+            balances[tx.recipient] += tx.amount_minor
+            if event.requires_credit:
+                balances[tx.sender] -= tx.amount_minor
+    return scores[: len(scenarios)], blocked[: len(scenarios)], scenarios
 
 
 def choose_threshold(model: lgb.Booster, history: History, events: list[Event]) -> float:
-    y = np.asarray([event.fraud for event in events], dtype=np.bool_)
-
     def objective(t: float) -> tuple[float, float, float]:
-        _, blocked = replay(model, history.fork(), events, t)
+        _, blocked, scenarios = replay(model, history.fork(), events, t)
+        y = np.asarray(scenarios) != "legitimate"
         # Prefer a validation false-positive rate <= 0.30%, then maximize F1.
         excess = max(0.0, float(blocked[~y].mean()) - 0.003)
         return -excess, float(f1_score(y, blocked, zero_division=0)), t
@@ -84,7 +106,6 @@ def train(output: Path, seed: int = 42, days: int = 40, daily: int = 1500) -> di
     offsets = [(event.transfer.timestamp - START).days for event in events]
     a = offsets.index(days * 7 // 10)
     b = offsets.index(days * 8 // 10)
-    scenarios = [event.scenario for event in events]
     y = np.asarray([event.fraud for event in events], dtype=np.bool_)
     # Historical training records are treated as completed transfers.
     rows: list[Features] = []
@@ -113,21 +134,21 @@ def train(output: Path, seed: int = 42, days: int = 40, daily: int = 1500) -> di
     )
     threshold = choose_threshold(model, history, events[a:b])
     artifact = Artifact(threshold=threshold, model=model.model_to_string())
-    _, validation = replay(model, history, events[a:b], threshold)
-    test = y[b:]
+    _, validation, validation_scenarios = replay(model, history, events[a:b], threshold)
     audit: Counter[str] = Counter()
-    scores, blocked = replay(model, history, events[b:], threshold, audit)
+    scores, blocked, scenarios = replay(model, history, events[b:], threshold, audit)
+    test = np.asarray(scenarios) != "legitimate"
     precision, recall, _ = precision_recall_curve(test, scores)
     report: dict[str, object] = {
         "version": artifact.version,
         "seed": seed,
         "days": days,
         "daily": daily,
-        "counts": {"train": a, "validation": b - a, "test": len(test)},
+        "counts": {"train": a, "validation": len(validation), "test": len(test)},
         "threshold": threshold,
-        "validation": summarize(y[a:b], validation),
+        "validation": summarize(np.asarray(validation_scenarios) != "legitimate", validation),
         "mule_settlement_audit": dict(audit),
-        "test_scenarios": dict(Counter(scenarios[b:])),
+        "test_scenarios": dict(Counter(scenarios)),
         "model": {
             **summarize(test, scores >= threshold),
             "pr_auc_trapezoidal": float(auc(recall, precision)),
@@ -135,8 +156,8 @@ def train(output: Path, seed: int = 42, days: int = 40, daily: int = 1500) -> di
         },
         "hybrid": summarize(test, blocked),
         "hybrid_recall_by_scenario": {
-            name: float(blocked[np.asarray(scenarios[b:]) == name].mean())
-            for name in sorted(set(scenarios[b:]) - {"legitimate"})
+            name: float(blocked[np.asarray(scenarios) == name].mean())
+            for name in sorted(set(scenarios) - {"legitimate"})
         },
     }
     output.mkdir(parents=True, exist_ok=True)

@@ -9,12 +9,13 @@ from time import perf_counter_ns
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
+from .cases import attachment
 from .features import LOCAL
-from .schema import Score, Settlement, Transfer
+from .schema import Identifier, Score, Settlement, Transfer
 from .store import AsyncLedger
 
 type Scenario = Literal["qr", "ato", "smishing", "ring"]
@@ -131,5 +132,10 @@ def dashboard() -> APIRouter:
     async def retry(request: Request, txid: str) -> Operation:
         demo: Demo = request.app.state.demo
         return await demo.retry(txid)
+
+    @router.get("/cases/{txid}/sar")
+    async def demo_sar(request: Request, txid: Identifier) -> Response:
+        demo: Demo = request.app.state.demo
+        return attachment(await demo.store.case(txid))
 
     return router

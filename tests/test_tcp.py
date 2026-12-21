@@ -13,7 +13,7 @@ import uvicorn
 
 from aegis_fraud.api import create_app
 from aegis_fraud.demo import Operation
-from aegis_fraud.schema import Score
+from aegis_fraud.schema import CaseReport, Score
 
 
 @contextmanager
@@ -142,6 +142,7 @@ def test_dashboard_stream_and_isolation(model_path: Path, tmp_path: Path) -> Non
         assert "text/html" in page.headers["content-type"]
         assert "connect-src 'self'" in page.headers["content-security-policy"]
         assert 'id="graph"' in page.text and "<script src=" not in page.text
+        assert "Descargar Expediente SAR (JSON)" in page.text
         assert client.post("/ui/demo/unknown").status_code == 422
         assert client.post("/ui/retry/missing").status_code == 404
         cases: dict[str, list[Operation]] = {}
@@ -158,6 +159,10 @@ def test_dashboard_stream_and_isolation(model_path: Path, tmp_path: Path) -> Non
                 assert event.settled == (event.score.decision == "allow")
                 assert not event.replayed
         assert len(cases["ring"]) == 6
+        demo_id = cases["ring"][-1].transfer.transaction_id
+        assert client.get(f"/v1/cases/{demo_id}/sar").status_code == 404
+        case = client.get(f"/ui/cases/{demo_id}/sar").raise_for_status()
+        assert case.json()["score"]["transaction_id"] == demo_id
         assert cases["qr"][0].settled
         assert "device_amount" in {r.code for r in cases["ato"][0].score.triggered_rules}
         smish = cases["smishing"][0].transfer
@@ -175,3 +180,40 @@ def test_dashboard_stream_and_isolation(model_path: Path, tmp_path: Path) -> Non
         assert db.execute("SELECT count(*) FROM balances").fetchone() == (0,)
     finally:
         db.close()
+
+
+@pytest.mark.tcp
+def test_case_snapshot_selection_and_restart(model_path: Path, tmp_path: Path) -> None:
+    path = tmp_path / "sar.db"
+    with live(model_path, path) as client:
+        assert client.get("/v1/cases/missing/sar").status_code == 404
+        for key, src, dst in [
+            ("old", "past", "pool"),
+            ("noise", "u", "v"),
+            ("one", "alice", "pool"),
+            ("two", "bob", "pool"),
+            ("three", "chris", "pool"),
+        ]:
+            at = "2025-01-01T09:50:00-04:00" if key == "old" else AT
+            client.post(
+                "/v1/score", json={**payload(key, src, dst), "timestamp": at}
+            ).raise_for_status()
+            client.post(
+                "/v1/settle", json={"transaction_id": key, "settled_at": at}
+            ).raise_for_status()
+        client.post("/v1/score", json=payload("pending", "p", "pool")).raise_for_status()
+        score = client.post("/v1/score", json=payload("blocked", "pool", "exit")).json()
+        route = "/v1/cases/blocked/sar"
+        response = client.get(route).raise_for_status()
+        assert response.headers["cache-control"] == "no-store"
+        assert "SAR-blocked.json" in response.headers["content-disposition"]
+        report = CaseReport.model_validate(response.json())
+        assert report.score == Score.model_validate(score)
+        assert report.score.decision == "block" and report.score.triggered_rules
+        assert [x.transaction_id for x in report.graph.settlements] == ["one", "two", "three"]
+        assert report.graph.accounts == ["alice", "bob", "chris", "exit", "pool"]
+        client.post("/v1/settle", json=confirmation("pending")).raise_for_status()
+        assert client.get(route).json() == response.json()
+        assert client.get("/ui/cases/blocked/sar").status_code == 404
+    with live(model_path, path) as client:
+        assert client.get(route).json() == response.json()

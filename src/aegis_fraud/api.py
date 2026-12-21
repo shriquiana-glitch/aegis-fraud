@@ -1,5 +1,6 @@
 """Run with uv run uvicorn aegis_fraud.api:app."""
 
+import gc
 import os
 import sqlite3
 from collections.abc import AsyncIterator
@@ -7,13 +8,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
+from .cases import attachment
 from .demo import Demo, dashboard
 from .engine import DEFAULT_MODEL, Artifact, Engine
 from .features import OutOfOrder
-from .schema import Score, Settlement, Transfer
+from .schema import CaseReport, Identifier, Score, Settlement, Transfer
 from .store import AsyncLedger, Conflict, UnknownTransfer
 
 
@@ -30,6 +32,8 @@ def create_app(model_path: Path = DEFAULT_MODEL, db_path: Path | None = None) ->
             with TemporaryDirectory(prefix="aegis-demo-") as folder:
                 sandbox = await AsyncLedger.open(Path(folder) / "demo.sqlite3", Engine(artifact))
                 application.state.demo = Demo(sandbox)
+                # Collect startup allocations before entering the request loop.
+                gc.collect()
                 try:
                     yield
                 finally:
@@ -37,7 +41,7 @@ def create_app(model_path: Path = DEFAULT_MODEL, db_path: Path | None = None) ->
         finally:
             await store.close()
 
-    app = FastAPI(title="Aegis-Fraud", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="Aegis-Fraud", version="0.4.0", lifespan=lifespan)
     app.include_router(dashboard())
 
     @app.exception_handler(sqlite3.Error)
@@ -69,6 +73,15 @@ def create_app(model_path: Path = DEFAULT_MODEL, db_path: Path | None = None) ->
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (Conflict, OutOfOrder) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get(
+        "/v1/cases/{transaction_id}/sar",
+        response_model=CaseReport,
+        responses={404: {"description": "Unknown transfer"}},
+    )
+    async def sar(transaction_id: Identifier) -> Response:
+        """Download an investigation snapshot as of the original decision."""
+        return attachment(await store.case(transaction_id))
 
     return app
 

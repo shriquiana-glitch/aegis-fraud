@@ -1,0 +1,46 @@
+{
+  "model": "6c436ce8608e7e49",
+  "python": "3.12.10",
+  "platform": "Windows",
+  "sqlite": "3.49.1",
+  "seed": 2026,
+  "warmup": 100,
+  "results": [
+    {
+      "clients": 1,
+      "requests": 1000,
+      "p50": 4.019,
+      "p95": 6.968,
+      "p99": 9.011,
+      "rps": 214.37,
+      "over_budget": 0
+    },
+    {
+      "clients": 2,
+      "requests": 1000,
+      "p50": 7.039,
+      "p95": 10.176,
+      "p99": 11.895,
+      "rps": 259.43,
+      "over_budget": 4
+    },
+    {
+      "clients": 4,
+      "requests": 1000,
+      "p50": 14.774,
+      "p95": 16.982,
+      "p99": 20.995,
+      "rps": 267.62,
+      "over_budget": 1
+    },
+    {
+      "clients": 8,
+      "requests": 1000,
+      "p50": 30.767,
+      "p95": 36.513,
+      "p99": 42.065,
+      "rps": 255.1,
+      "over_budget": 995
+    }
+  ]
+}
