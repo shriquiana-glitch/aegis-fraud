@@ -1,6 +1,7 @@
 """Contracts for an ordered stream of transfer attempts."""
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -49,6 +50,7 @@ class Settlement(BaseModel):
 
     transaction_id: Identifier
     settled_at: AwareDatetime
+    step_up_reference: Identifier | None = None
 
     @field_validator("settled_at", mode="before")
     @classmethod
@@ -69,9 +71,44 @@ class Factor(BaseModel):
     log_odds_contribution: float | None = None
 
 
+class Policy(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    block_threshold: float = Field(strict=True, gt=0, le=1)
+    challenge_threshold: float = Field(default=0.35, strict=True, ge=0, lt=1)
+    velocity_window_seconds: int = Field(default=120, strict=True, ge=1, le=3600)
+    velocity_limit: int = Field(default=4, strict=True, ge=2, le=31)
+    smurfing_max_bob: Decimal = Field(default=Decimal("250"), gt=0, le=10**9, decimal_places=2)
+    smurfing_total_bob: Decimal = Field(default=Decimal("500"), gt=0, le=10**10, decimal_places=2)
+    smurfing_min_senders: int = Field(default=5, strict=True, ge=2, le=1000)
+    drain_threshold: float = Field(default=0.80, strict=True, gt=0, le=1)
+
+    @model_validator(mode="after")
+    def ordered(self) -> Self:
+        if self.challenge_threshold >= self.block_threshold:
+            raise ValueError("Challenge threshold must be below block threshold")
+        return self
+
+    @classmethod
+    def initial(cls, threshold: float) -> Self:
+        return cls(block_threshold=threshold, challenge_threshold=min(0.35, threshold * 0.8))
+
+
+class PolicyVersion(Policy):
+    version: int = Field(ge=1, strict=True)
+
+
+class PolicyUpdate(Policy):
+    expected_version: int = Field(ge=1, strict=True)
+    user: Identifier
+    reason: Literal["calibration", "incident", "pilot", "review", "rollback"]
+
+
 class Score(BaseModel):
     transaction_id: str
-    decision: Literal["allow", "block"]
+    decision: Literal["allow", "challenge", "block"]
+    challenge_reasons: list[Factor] = Field(default_factory=list)
+    challenge_threshold: float | None = None
+    policy_version: int = 1
     model_score: float = Field(ge=0, le=1)
     threshold: float
     model_version: str
@@ -95,6 +132,8 @@ class CaseGraph(BaseModel):
 
 
 class CaseReport(BaseModel):
+    feature_values: dict[str, float] = Field(default_factory=dict)
+    policy: PolicyVersion | None = None
     schema_version: Literal["1.0"] = "1.0"
     transaction: Transfer
     score: Score

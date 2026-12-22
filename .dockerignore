@@ -1,0 +1,9 @@
+**
+!pyproject.toml
+!uv.lock
+!LICENSE
+!README.md
+!src/
+!src/aegis_fraud/
+!src/aegis_fraud/*.py
+!src/aegis_fraud/dashboard.html

@@ -1,0 +1,66 @@
+name: aegis-fraud
+services:
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: aegis
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_bootstrap
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    secrets: [pg_bootstrap, pg_app]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/init.sql:/docker-entrypoint-initdb.d/01-ledger.sql:ro
+    networks: [private]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "aegis", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  api:
+    build: .
+    image: aegis-fraud:0.5.0
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 1g
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777
+    depends_on:
+      db:
+        condition: service_healthy
+    ports: ["127.0.0.1:8000:8000"]
+    networks: [private, front]
+    secrets: [api_key, admin_key, step_up_key, hash_salt, pg_app]
+    environment:
+      AEGIS_DATABASE_URL: postgresql://aegis_app@db:5432/aegis
+      AEGIS_PG_PASSWORD_FILE: /run/secrets/pg_app
+      AEGIS_API_KEY_FILE: /run/secrets/api_key
+      AEGIS_ADMIN_KEY_FILE: /run/secrets/admin_key
+      AEGIS_ADMIN_USER: ${AEGIS_ADMIN_USER:-risk_admin}
+      AEGIS_STEP_UP_KEY_FILE: /run/secrets/step_up_key
+      AEGIS_HASH_SALT_FILE: /run/secrets/hash_salt
+    stop_grace_period: 30s
+networks:
+  private:
+    internal: true
+  front: {}
+volumes:
+  pgdata: {}
+secrets:
+  pg_bootstrap:
+    file: ./secrets/pg_bootstrap
+  pg_app:
+    file: ./secrets/pg_app
+  api_key:
+    file: ./secrets/api_key
+  admin_key:
+    file: ./secrets/admin_key
+  step_up_key:
+    file: ./secrets/step_up_key
+  hash_salt:
+    file: ./secrets/hash_salt

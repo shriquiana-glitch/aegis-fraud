@@ -4,6 +4,7 @@ import socket
 import threading
 import time
 from pathlib import Path
+from secrets import token_bytes, token_hex
 from tempfile import TemporaryDirectory
 
 import httpx
@@ -11,6 +12,7 @@ import numpy as np
 import uvicorn
 
 from aegis_fraud.api import create_app
+from aegis_fraud.security import Access, Tokens
 from aegis_fraud.synthetic import generate
 
 
@@ -21,7 +23,18 @@ def main() -> None:
 
 def measure(path: Path) -> None:
     samples: list[float] = []
-    server = uvicorn.Server(uvicorn.Config(create_app(db_path=path), log_level="error"))
+    key = token_hex(32)
+    server = uvicorn.Server(
+        uvicorn.Config(
+            create_app(
+                db_path=path,
+                access=Access(
+                    Tokens(token_bytes(32)), {"service": key.encode()}, False, "benchmark"
+                ),
+            ),
+            log_level="error",
+        )
+    )
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -33,7 +46,9 @@ def measure(path: Path) -> None:
                 if not thread.is_alive() or time.monotonic() > deadline:
                     raise RuntimeError("Server failed to start. Train the model first.")
                 time.sleep(0.01)
-            with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+            with httpx.Client(
+                base_url=f"http://127.0.0.1:{port}", trust_env=False, headers={"X-API-Key": key}
+            ) as client:
                 for i, event in enumerate(generate(seed=2026, days=1)):
                     payload = event.transfer.model_dump(mode="json")
                     start = time.perf_counter_ns()

@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from http.client import HTTPConnection
 from pathlib import Path
+from secrets import token_bytes, token_hex
 from tempfile import TemporaryDirectory
 
 import numpy as np
@@ -20,7 +21,10 @@ import uvicorn
 
 from aegis_fraud.api import create_app
 from aegis_fraud.engine import DEFAULT_MODEL, Artifact
+from aegis_fraud.security import Access, Tokens
 from aegis_fraud.synthetic import START, generate
+
+BENCHMARK_KEY = token_hex(32)
 
 
 @dataclass(frozen=True)
@@ -36,7 +40,17 @@ class Result:
 
 @contextmanager
 def server(db: Path, model: Path) -> Iterator[int]:
-    config = uvicorn.Config(create_app(model, db), log_level="error", access_log=False)
+    config = uvicorn.Config(
+        create_app(
+            model,
+            db,
+            access=Access(
+                Tokens(token_bytes(32)), {"service": BENCHMARK_KEY.encode()}, False, "benchmark"
+            ),
+        ),
+        log_level="error",
+        access_log=False,
+    )
     app = uvicorn.Server(config)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -82,7 +96,12 @@ def measure(port: int, clients: int, requests: int, warmup: int, seed: int) -> R
 
         def send(body: bytes) -> float:
             before = time.perf_counter_ns()
-            connection.request("POST", "/v1/score", body, {"Content-Type": "application/json"})
+            connection.request(
+                "POST",
+                "/v1/score",
+                body,
+                {"Content-Type": "application/json", "X-API-Key": BENCHMARK_KEY},
+            )
             response = connection.getresponse()
             data = response.read()
             elapsed = (time.perf_counter_ns() - before) / 1e6
@@ -134,7 +153,7 @@ def chart(rows: list[Result], path: Path) -> None:
     fig.text(
         0.05,
         0.88,
-        "Concurrent scoring   /   Phase 3 vs Phase 4",
+        "Concurrent scoring   /   Authenticated API",
         size=22,
         weight="bold",
         color=navy,
@@ -148,7 +167,7 @@ def chart(rows: list[Result], path: Path) -> None:
         color=muted,
     )
     x = np.arange(len(rows))
-    source = Path(__file__).resolve().parents[1] / "docs" / "benchmark-phase3.json"
+    source = Path(__file__).resolve().parents[1] / "docs" / "benchmark.json"
     old = {r["clients"]: Result(**r) for r in json.loads(source.read_text())["results"]}
     compare = all(r.clients in old and old[r.clients].requests == r.requests for r in rows)
     for ax, title in zip(axes, ["P99 latency (ms)", "Throughput (requests/s)"], strict=True):
@@ -160,9 +179,9 @@ def chart(rows: list[Result], path: Path) -> None:
         ax.tick_params(colors=muted, length=0, pad=8)
         ax.set_title(title, loc="left", color=navy, weight="bold", pad=12)
     left, right = axes
-    series = [("Phase 4", "#07887e", rows, 0.19 if compare else 0.0)]
+    series = [("Phase 5", "#07887e", rows, 0.19 if compare else 0.0)]
     if compare:
-        series.insert(0, ("Phase 3", "#536ea2", [old[r.clients] for r in rows], -0.19))
+        series.insert(0, ("Phase 4", "#536ea2", [old[r.clients] for r in rows], -0.19))
     for label, color, run, offset in series:
         left.plot(x, [r.p99 for r in run], marker="o", color=color, lw=2.5, label=label)
         left.annotate(
@@ -191,7 +210,7 @@ def main() -> None:
     parser.add_argument("--requests", type=int, default=1000)
     parser.add_argument("--warmup", type=int, default=100)
     parser.add_argument("--seed", type=int, default=2026)
-    parser.add_argument("--output", type=Path, default=Path("docs"))
+    parser.add_argument("--output", type=Path, default=Path("artifacts/benchmark"))
     args = parser.parse_args()
     rows = []
     model = Artifact.load(DEFAULT_MODEL)

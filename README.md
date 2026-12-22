@@ -8,9 +8,9 @@
 [![Mypy strict](https://img.shields.io/badge/mypy-strict-245777)](pyproject.toml)
 [![License MIT](https://img.shields.io/badge/License-MIT-2868AC)](LICENSE)
 
-**Real-time fraud scoring and scam ring investigation for bank and QR transfers.** Aegis-Fraud combines LightGBM, behavioral rules and a time-ordered NetworkX graph. An analyst can trace a transfer across accounts, inspect the model's strongest risk signals and verify that a retry preserves the original decision.
+**A private pilot for banks, credit unions and payment processors in Bolivia and Latin America.** Aegis-Fraud combines LightGBM, behavioral rules and a time-ordered NetworkX graph. An analyst can trace a transfer across accounts, inspect the model's strongest risk signals and verify that a retry preserves the original decision.
 
-[Quickstart](#quickstart) · [Investigation console](#investigation-console) · [Architecture](#architecture) · [Model evaluation](#model-evaluation) · [Concurrent load test](#concurrent-load-test) · [API contract](#api-contract)
+[Quickstart](#quickstart) · [Bank integration](#bank-integration-and-on-premise-deployment) · [Sample ROS](docs/ros-demo.pdf) · [Investigation console](#investigation-console) · [Architecture](#architecture) · [Model evaluation](#model-evaluation) · [Concurrent load test](#concurrent-load-test) · [API contract](#api-contract)
 
 ![Spanish-language Aegis-Fraud console showing four simulated victims, two mule accounts and a blocked cash-out](docs/dashboard.png)
 
@@ -23,16 +23,67 @@ git clone https://github.com/shriquiana-glitch/aegis-fraud.git
 cd aegis-fraud
 uv sync --locked
 uv run aegis-train
-uv run uvicorn aegis_fraud.api:app --host 127.0.0.1 --port 8000 --workers 1
+uv run --locked aegis-demo
 ```
 
-Open **[the investigation console](http://127.0.0.1:8000/ui)** or [Swagger UI](http://127.0.0.1:8000/docs). The local console includes its HTML, CSS, JavaScript and SVG assets. It needs no Node.js, CDN or external API.
+The demo binds only to loopback. It uses temporary, isolated SQLite databases and a fresh random HMAC key. It discards all demo data on shutdown. Open **[the investigation console](http://127.0.0.1:8000/ui)** or [Swagger UI](http://127.0.0.1:8000/docs). The local console includes its HTML, CSS, JavaScript and SVG assets. It needs no Node.js, CDN or external API.
 
 Training creates `artifacts/model.json` and `artifacts/metrics.json`. Startup checks the feature schema. Retrain when upgrading from an earlier phase. Phase 4 adds three model inputs. Load trusted model artifacts only. On Windows, a slow workspace drive can be avoided for dependency installation by setting `$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:TEMP 'aegis-fraud-312'` in PowerShell before running uv.
 
+## Bank integration and on-premise deployment
+
+The service returns a lowercase `decision` and keeps the original result for every idempotent retry. The bank owns money movement and customer authentication.
+
+| Action | Default condition, evaluated in order | Integrator response |
+| --- | --- | --- |
+| `block` | Any blocking rule or score ≥ 0.45 | Reject the payment. Settlement is forbidden. |
+| `challenge` | Score ≥ 0.35 below the block threshold, or a known device, first payment to the destination and at least 80% balance drain | Hold for biometrics or OTP. Only the trusted verification service can confirm successful posting with a unique proof reference. |
+| `allow` | Remaining attempts | Confirm posting through the settlement feed. |
+
+**Evaluation on the same 12,570 chronological test cases.** The Phase 4 model and block threshold remain fixed. The simulation assumes each challenge passes to preserve the original settlement history. [Phase 5 action counts](docs/metrics-phase5.json) measure intervention coverage. Fraud prevented depends on the bank's verification process.
+
+| Cohort | Allow | Challenge | Block | Block or challenge |
+| --- | ---: | ---: | ---: | ---: |
+| Smishing | 25 | 9 | 50 | 70.24% |
+| Account takeover | 4 | 2 | 49 | 92.73% |
+| Structured deposits | 17 | 9 | 144 | 90.00% |
+| Mule forwarding | 0 | 0 | 30 | 100.00% |
+| Legitimate | 11,934 | 266 | 31 | 2.43% |
+
+Smishing coverage rose from **50/84 (59.52%) to 59/84 (70.24%)**. False blocks stayed at **31/12,231 (0.25%)**. A further **266/12,231 (2.17%)** legitimate attempts required customer verification. Measure completion, abandonment and losses during a controlled shadow pilot before choosing operational thresholds.
+
+### Private deployment
+
+Use the [on-premise guide](docs/on-premise.md) for installation, service credentials, a policy change example, compliance review and recovery. For a fresh pilot with Docker Compose v2 on Linux, run
+
+```sh
+python3 deploy/init_secrets.py
+docker compose up -d --build --wait
+curl -fsS -H "X-API-Key: $(cat secrets/api_key)" http://127.0.0.1:8000/v1/policy
+```
+
+The [multi-stage image](Dockerfile) runs as UID 10001. [Compose](docker-compose.yml) mounts the application filesystem read-only, drops Linux capabilities and keeps PostgreSQL off host ports. Set `AEGIS_DATABASE_URL` for SQLAlchemy with asyncpg or use local SQLite. All replicas must share the same policy ledger, HMAC secret and approved model. Run one process for interactive demos.
+
+### Integration and compliance controls
+
+| Endpoint | Required credential | Behavior |
+| --- | --- | --- |
+| `POST /v1/score` | Service | Returns the decision, policy version, model score and applicable reasons |
+| `POST /v1/settle` | Service or dedicated verifier | Atomically records an approval or an attested challenge and updates both balances once |
+| `GET /v1/policy` | Service or admin | Reads the active revision |
+| `PUT /v1/policy` | Admin | Replaces thresholds, velocity settings and structuring limits with a version check and audit |
+| `GET /v1/cases/{transaction_id}/ros` | Service | Spanish JSON by default. Use `?format=html` to print or save as PDF. |
+| `GET /v1/cases/{transaction_id}/sar` | Service | Original decision, policy snapshot, model features and connected settlements |
+
+The normal server requires `X-API-Key` on every route except `/healthz`. Provision independent `AEGIS_API_KEY`, `AEGIS_ADMIN_KEY`, `AEGIS_STEP_UP_KEY` and `AEGIS_HASH_SALT` secrets. Keys are never embedded in browser code. Put the protected console behind an authenticated internal gateway that injects the service credential. For an unauthenticated presentation use the disposable local demo only.
+
+Before persistence, HMAC-SHA256 replaces account, device, transaction, operator and proof identifiers with domain-separated tokens. Treat these linkable records and exported reports as sensitive. A mismatched HMAC secret or unmarked nonempty legacy database stops startup. New decisions use the latest committed policy. Previous scores and reports keep their original version. The `policy_audit` table records each policy, operator token, reason code and Bolivia timestamp (UTC−4).
+
+The [sample Spanish dossier](docs/ros-demo.pdf) supports internal investigation. A compliance officer must review evidence and use the institution's authorized reporting process. No report is sent to the UIF.
+
 ## Investigation console
 
-The Spanish interface opens a synthetic multi-hop case. Choose a graph edge or a table row to see its decision, score, threshold, matched rules and server-side scoring latency. Blocks include the strongest positive TreeSHAP contributions immediately. Use **Descargar Expediente SAR (JSON)** to download the selected case with model evidence for either decision. Zoom with the graph controls and drag to pan. Solid lines represent settled transfers. Dashed lines identify blocked attempts and never become financial edges.
+The Spanish interface opens a synthetic multi-hop case. Choose a graph edge or a table row to see its decision, score, threshold, matched rules and server-side scoring latency. Blocks and challenges include the strongest positive TreeSHAP contributions immediately. **Exportar Dossier ROS** opens an A4 print view in Spanish with a JSON download. Use **Descargar Expediente SAR (JSON)** to download the selected case with model evidence for any decision. Zoom with the graph controls and drag to pan. Solid lines represent settled transfers. Dashed lines show a blocked or challenged attempt. Only confirmed payments create financial edges.
 
 | One-click scenario | What to inspect |
 | --- | --- |
@@ -40,9 +91,10 @@ The Spanish interface opens a synthetic multi-hop case. Choose a graph edge or a
 | Account takeover | A previously unseen device and a sharp amount increase |
 | Smishing | The usual phone, a young recipient and a request for almost the full available balance |
 | Multi-hop ring | Four victims, two intermediaries and a proposed cash-out across three hops |
+| Additional verification | A familiar phone, a first-time payee and high balance drain trigger a challenge below the score band |
 | Idempotent retry | Replay the selected ID and compare the persisted decision without posting funds twice |
 
-The server scores each scenario with the loaded model. It streams newline-delimited JSON from `POST /ui/demo/{scenario}` and confirms allowed payments in a separate, temporary SQLite ledger. The browser displays events in sequence. The individual scenarios build 12 profile payments before showing the target transfer. The console's timer includes scoring and persistence and excludes HTTP transport and settlement. Retry uses the most recent 512 displayed demo transactions per process. Restarting clears the demo ledger. Run one worker for the console.
+The sandbox uses the loaded model and its initial policy. Operational policy writes affect the separate /v1 ledger. It streams newline-delimited JSON from `POST /ui/demo/{scenario}` and confirms allowed payments in a separate, temporary SQLite ledger. The browser displays events in sequence. The individual scenarios build 12 profile payments before showing the target transfer. The console's timer includes scoring and persistence and excludes HTTP transport and settlement. Retry uses the most recent 512 displayed demo transactions per process. Restarting clears the demo ledger. Run one worker for the console.
 
 ## Architecture
 
@@ -59,16 +111,18 @@ flowchart LR
         F --> X[Batched LightGBM and selective TreeSHAP]
         M --> X
         F --> P[Policy rules]
-        X --> D[Allow or block]
+        X --> D[Allow, challenge or block]
+        D -->|Challenge| VFY[Bank step-up and posting confirmation]
+        VFY --> C
         P --> D
-        D --> J[(SQLite event journal)]
-        C[POST /v1/settle] --> A{Approved and unsettled?}
+        D --> J[(Tokenized SQL event journal)]
+        C[POST /v1/settle] --> A{Approved or verified and unsettled?}
         A -->|Yes| B[Atomic debit and credit]
         B --> J
         J -->|Settlements only| N[NetworkX temporal graph]
         N --> F
         J --> H[Decision-time features and model archive]
-        H --> SAR[GET case SAR]
+        H --> SAR[Export SAR or ROS]
         J -->|Prior settlements| SAR
         J -->|Attempts| V[Velocity counters]
         V --> F
@@ -81,9 +135,9 @@ flowchart LR
 
 ### Decision policy
 
-The engine blocks an attempt if any rule matches or the LightGBM score reaches the selected threshold. The score is uncalibrated. TreeSHAP contributions are reported in log-odds and describe model evidence. Rules are reported separately.
+The engine blocks an attempt if a blocking rule matches or the LightGBM score reaches the active block threshold. A challenge cannot override a block. The score is uncalibrated. TreeSHAP contributions are reported in log-odds and describe model evidence. Rules are reported separately.
 
-| Rule | Blocking condition |
+| Rule | Default blocking condition |
 | --- | --- |
 | `velocity` | Fourth or later outgoing attempt in two minutes |
 | `device_amount` | At least five settled samples, unseen device and at least six times the median amount |
@@ -103,6 +157,8 @@ The graph includes both endpoint accounts and their weakly connected components 
 For an approved request, `/v1/score` returns an empty `top_model_factors` list. The export computes factors from the stored feature vector and archived LightGBM artifact, preserving the original score across restarts and model changes. Older decisions retain their recorded explanations. The browser downloads from `/ui/cases/{txid}/sar` using only the isolated demonstration database.
 
 ## Model evaluation
+
+The following binary metrics count only hard blocks. The three-action evaluation above reports step-up referrals separately.
 
 Seed 42 covers 40 synthetic days. The first 28 days supply 43,964 completed historical payments. Four validation days with 6,268 attempts select a threshold of 0.45. The final eight days contain 12,570 scored attempts, including 339 positives. Validation and test replay settle only approvals. A collector or relay can forward at most its credited balance. The test replay suppressed 18 unfunded downstream legs before scoring. All 30 scored mule requests had settled credits.
 
@@ -131,6 +187,10 @@ To reproduce the paired results, train the current model with the Quickstart com
 
 ## Concurrent load test
 
+[Phase 5 authenticated scoring](docs/benchmark-phase5.json) used the same Phase 3 workload with API-key checks and HMAC tokenization. Under eight local clients P99 reached **25.115 ms** at **511.68 requests/s**, with 11 of 1,000 requests at or above 25 ms. The 25 ms target was missed by 0.115 ms in this run. At one, two and four clients P99 was 6.431, 10.475 and 13.200 ms. These are SQLite loopback observations. Benchmark the target PostgreSQL infrastructure before setting a service-level objective.
+
+### Historical Phase 3 and 4 comparison
+
 ![P99 latency and scoring throughput across concurrency levels for Phases 3 and 4](docs/benchmark.png)
 
 | Clients | Phase 3 P99 ms | Phase 4 P50 ms | Phase 4 P95 ms | Phase 4 P99 ms | Phase 3 RPS | Phase 4 RPS | Phase 4 requests ≥ 25 ms |
@@ -140,7 +200,7 @@ To reproduce the paired results, train the current model with the Quickstart com
 | 4 | 20.995 | 9.372 | 12.426 | **16.441** | 267.62 | 416.55 | 4 |
 | 8 | 42.065 | 13.325 | 16.155 | **17.874** | 255.10 | 598.63 | 0 |
 
-All four P99 values were below 25 ms in this run. At eight clients P99 fell 57.5% and throughput reached 2.35 times the [Phase 3 rate](docs/benchmark-phase3.json). The driver preserves the Phase 3 input stream. During separate instrumented eight-client pilots, P99 varied from 18.276 to 37.277 ms after the final SQL changes. Capacity planning requires repeated runs on the deployment hardware.
+All four P99 values were below 25 ms in the historical Phase 4 run. At eight clients P99 fell 57.5% and throughput reached 2.35 times the [Phase 3 rate](docs/benchmark-phase3.json). The driver preserves the Phase 3 input stream. During separate instrumented eight-client pilots, P99 varied from 18.276 to 37.277 ms after the final SQL changes. Capacity planning requires repeated runs on the deployment hardware.
 
 Phase 4 indexes rolling medians, devices, local hours and time-ordered incoming and outgoing settlements in memory. One ledger worker groups up to 32 ready requests without a batching timer. Attempts update velocity in order, then LightGBM scores a matrix in one call. Only blocks need inline TreeSHAP. The responses wait for one durable group commit. Uvicorn uses the native httptools parser. SQLite retains FULL synchronization and checkpoints automatically at 4,096 WAL pages.
 
@@ -148,7 +208,7 @@ Phase 4 indexes rolling medians, devices, local hours and time-ordered incoming 
 uv run python benchmarks/load_test.py --clients 1 2 4 8 --requests 1000 --warmup 100 --seed 2026
 ```
 
-Each run uses one Uvicorn process, persistent HTTP connections, a fresh on-disk SQLite database with WAL and full synchronization, and a barrier after warm-up. Each client issues its next request after receiving the previous response. The counts are totals per concurrency level. All attempts have unique IDs and share an event time so concurrent scheduling cannot cause late-event rejection. The script verifies response IDs and persisted counts, then writes [the raw summary](docs/benchmark.json) and PNG. Use `--output artifacts/benchmarks` to keep the reference files unchanged.
+Each run uses one Uvicorn process, persistent HTTP connections, a fresh on-disk SQLite database with WAL and full synchronization, and a barrier after warm-up. Each client issues its next request after receiving the previous response. The counts are totals per concurrency level. All attempts have unique IDs and share an event time so concurrent scheduling cannot cause late-event rejection. The script verifies response IDs and persisted counts, then writes JSON and PNG under `artifacts/benchmark/`. [Phase 4 raw data](docs/benchmark.json) remains available for comparison.
 
 These Windows loopback measurements include HTTP and score persistence. They exclude TLS, settlement and wide-area network latency. For a separate sequential run that confirms approvals between measurements, execute `uv run python benchmarks/loopback.py`. Performance depends on the host, disk and workload.
 
@@ -173,7 +233,7 @@ These Windows loopback measurements include HTTP and score persistence. They exc
 Download a case after scoring the example transfer.
 
 ```sh
-curl --fail --output SAR-tx-001.json http://127.0.0.1:8000/v1/cases/tx-001/sar
+curl --fail -H "X-API-Key: $AEGIS_API_KEY" --output SAR-tx-001.json http://127.0.0.1:8000/v1/cases/tx-001/sar
 ```
 
 After an `allow` decision and external confirmation, send the original ID to `POST /v1/settle`.
@@ -184,7 +244,7 @@ After an `allow` decision and external confirmation, send the original ID to `PO
 
 - Supply a globally chronological event stream. Equal timestamps follow commit order. Exact retries return the original result even after model replacement.
 - Changed payloads, late events and settling blocked transfers return 409. Unknown settlements return 404. Invalid input returns 422. After a lost response or a 503, retry the same fields and ID.
-- Set `AEGIS_DB` to change the default `artifacts/aegis.sqlite3` path. A dedicated worker executes complete transactions using `BEGIN IMMEDIATE`. The journal and both settlement deltas commit atomically. Startup rebuilds state from committed events. Each writer catches up with peer commits under the SQLite writer lock. Local updates remain private until commit. A failed write invalidates the projection for replay on the next transaction.
+- SQLite uses `AEGIS_DB` (default `artifacts/aegis-v5.sqlite3`) with a dedicated worker and `BEGIN IMMEDIATE`. PostgreSQL serializes writers with a transaction-scoped advisory lock. The journal and both settlement deltas commit atomically. Startup rebuilds state from committed events. Each writer catches up with peer commits under the SQLite writer lock. Local updates remain private until commit. A failed write invalidates the projection for replay on the next transaction.
 
 ## Verification
 
@@ -196,11 +256,11 @@ uv run pytest
 uv run pytest -m tcp
 ```
 
-[CI](.github/workflows/ci.yml) runs linting, formatting, static typing, tests and training. Tests cover graph ordering, feature boundaries, model parity, transaction rollback, retries across two live servers, restarts and console isolation.
+[CI](.github/workflows/ci.yml) checks the locked environment, Ruff, mypy, the SQLite and PostgreSQL TCP suites, training, load-test smoke and a Compose startup. For the PostgreSQL case locally, set `AEGIS_TEST_POSTGRES` to a fresh, empty, disposable test database URI. The test writes and reopens the ledger. Without this variable the PostgreSQL case is skipped.
 
 ## Operating boundaries
 
-This portfolio project uses synthetic data. It does not initiate payments or enforce available funds. The ledger tracks net settled movement. Keep the service on loopback with trusted inputs. A public rollout would require authentication, authorization, access controls for the demo, data protection, operational monitoring, retention and recovery plans. Account history and the journal grow over time. Representative validation, calibration and bank-specific decision costs are prerequisites for live use.
+This MVP uses synthetic data and an uncalibrated model. The API records externally confirmed postings. Deployment requires institution-specific validation, access control, key custody, independent audit retention, verified transport, reconciliation, capacity testing and legal review. The journal and account histories grow over time. An institution must define monitoring, retention and disaster recovery before handling real customer data.
 
 ## License
 

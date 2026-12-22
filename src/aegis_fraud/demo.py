@@ -15,10 +15,11 @@ from pydantic import BaseModel
 
 from .cases import attachment
 from .features import LOCAL
+from .ros import Export, dossier
 from .schema import Identifier, Score, Settlement, Transfer
 from .store import AsyncLedger
 
-type Scenario = Literal["qr", "ato", "smishing", "ring"]
+type Scenario = Literal["qr", "ato", "smishing", "ring", "challenge"]
 RING = [
     ("V1", "A", 42000),
     ("V2", "A", 32700),
@@ -72,7 +73,11 @@ class Demo:
                 RING
                 if scenario == "ring"
                 else [("CLIENT", "SHOP", 8000 + i * 300) for i in range(12)]
-                + [("CLIENT", "SHOP", 8800) if scenario == "qr" else ("CLIENT", "NEW", 475000)]
+                + [
+                    ("CLIENT", "SHOP", 8800)
+                    if scenario == "qr"
+                    else ("CLIENT", "NEW", 9200 if scenario == "challenge" else 475000)
+                ]
             )
             for i, (source, target, amount) in enumerate(steps):
                 at = base + timedelta(seconds=i * (20 if scenario == "ring" else 180))
@@ -87,7 +92,7 @@ class Demo:
                     channel="qr",
                     timestamp=at,
                     recipient_created_at=base - timedelta(days=1 if young else 180),
-                    available_balance_minor=490000,
+                    available_balance_minor=10000 if final and scenario == "challenge" else 490000,
                 )
                 op = await self.execute(tx)
                 if final or scenario == "ring":
@@ -137,5 +142,10 @@ def dashboard() -> APIRouter:
     async def demo_sar(request: Request, txid: Identifier) -> Response:
         demo: Demo = request.app.state.demo
         return attachment(await demo.store.case(txid))
+
+    @router.get("/cases/{txid}/ros")
+    async def demo_ros(request: Request, txid: Identifier, format: Export = "html") -> Response:
+        demo: Demo = request.app.state.demo
+        return dossier(await demo.store.case(txid), format)
 
     return router

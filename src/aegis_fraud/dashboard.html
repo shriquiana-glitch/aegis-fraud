@@ -39,7 +39,7 @@ h3,.micro{font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing
 .mono{font-family:var(--mono);letter-spacing:-.3px}
 .chip{border:1px solid var(--line);color:#b7c7dc;border-radius:6px;font-size:12px;background:#121c2a;gap:8px;padding:6px 10px}
 .chip .ico,.rule .ico,.api .ico{width:16px;height:16px}
-.tabs{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:20px}
+.tabs{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-bottom:20px}
 .tabs button{position:relative;gap:13px;text-align:left;padding:16px 15px;min-height:76px;background:var(--panel);border-radius:11px;line-height:1.45;transition:background .18s,border-color .18s}
 .tabs button:hover:not(:disabled){background:#172536}
 .tabs button[aria-pressed=true]{box-shadow:inset 0 0 0 1px #3edbb526;background:#102b2e;border-color:#32cda9}
@@ -52,7 +52,7 @@ h3,.micro{font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing
 .tabs button:nth-child(2) .pic{color:var(--red)}
 .tabs button:nth-child(3) .pic{color:var(--amber)}
 .tabs button:nth-child(4) .pic{color:var(--mint)}
-.tabs button:nth-child(5) .pic{color:#bdabff}
+.tabs button:nth-child(6) .pic{color:#bdabff}
 .tabs button:disabled[aria-pressed=true]{opacity:1}
 main{padding-bottom:30px}
 .workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(348px,30.5%);gap:18px;align-items:stretch}
@@ -81,12 +81,13 @@ main{padding-bottom:30px}
 .legend i.cut{border-top:2px dashed var(--red)}
 .legend .dot{width:9px;height:9px}
 .badge{gap:6px;color:var(--mint);background:#15332f;font-weight:600;border-radius:6px;font-size:12px;padding:5px 9px;white-space:nowrap}
+.badge.challenge{background:#3c301e;color:#ffc871}
 .badge.block{color:#ff8994;background:#3a202d}
 .badge .ico{width:15px;height:15px}
 .detail{padding:17px 20px}
-#sar{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:15px;padding:10px 7px;border:1px solid #317f75;border-radius:7px;color:var(--mint);background:#102b2e;font-weight:600;font-size:13px}
-#sar:hover{background:#17413e;color:white}
-#sar:not([href]){display:none}
+#ros,#sar{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:15px;padding:10px 7px;border:1px solid #317f75;border-radius:7px;color:var(--mint);background:#102b2e;font-weight:600;font-size:13px}
+#ros{background:#43dfbb;color:#081d22;font-weight:700}#ros:hover{background:#87f4db;color:#081d22}#sar:hover{background:#17413e;color:white}
+#ros:not([href]),#sar:not([href]){display:none}
 .detail+.detail{border-top:1px solid var(--line)}
 .number{font-size:36px;letter-spacing:-1.2px;line-height:1.23;font-weight:620}
 .number em{font-size:22px;font-weight:500;font-style:normal;margin-left:2px}
@@ -124,7 +125,7 @@ td .arrow{color:#7992b0;padding:0 9px}
 footer{display:flex;justify-content:space-between;gap:12px;margin-top:16px;color:#8b9db4;font-size:12px}
 @media(max-width:1160px){.tabs button{padding:12px 10px;gap:9px}.tabs strong{font-size:13px}.tabs small{font-size:11px}.pic{width:31px;height:34px}.wrap{width:95%}.legend{gap:12px}.tools .small{display:none}.workspace{grid-template-columns:minmax(0,1fr) 326px;gap:13px}td,th{padding:12px 14px}}
 @media(max-width:950px){.workspace{grid-template-columns:1fr}.tabs{grid-template-columns:repeat(3,1fr)}.canvas{min-height:380px}.wrap{width:92%}.detail{padding:16px 20px}.title{margin:22px 0 16px}.panelhead{padding:12px 16px}.legend{justify-content:center}.legend .spacer{display:none}.tabs button{min-height:65px}}
-@media(max-width:630px){.tabs{grid-template-columns:1fr 1fr;gap:8px}.tabs button:last-child{grid-column:1/-1;min-height:44px;justify-content:center}.tabs button:last-child small{display:none}.tabs button:last-child .pic{height:20px;background:none}.tabs button{padding:10px 8px}.tabs strong{font-size:12px}.tabs small{font-size:11px}.tabs button[aria-pressed=true]:after{display:none}.pic{width:24px;background:none}.pic .ico{width:19px}.panelhead h2{font-size:14px;gap:5px}.chip{font-size:11px;padding:4px 7px}.chip .ico,.hide-small,.divider{display:none}header .wrap{gap:14px;height:56px}.brand{font-size:18px}.brand>svg{width:26px}.state{font-size:11px}.canvas{min-height:320px}.legend{font-size:11px;gap:9px;padding:12px 8px}.title{flex-wrap:wrap}.tools{gap:3px}.tools button{width:27px;height:27px}.panelhead{padding:10px 12px;min-height:51px}footer{flex-wrap:wrap}#activity .small{display:none}.title h1{font-size:22px}}
+@media(max-width:630px){.tabs{grid-template-columns:1fr 1fr;gap:8px}.tabs button{padding:10px 8px}.tabs strong{font-size:12px}.tabs small{font-size:11px}.tabs button[aria-pressed=true]:after{display:none}.pic{width:24px;background:none}.pic .ico{width:19px}.panelhead h2{font-size:14px;gap:5px}.chip{font-size:11px;padding:4px 7px}.chip .ico,.hide-small,.divider{display:none}header .wrap{gap:14px;height:56px}.brand{font-size:18px}.brand>svg{width:26px}.state{font-size:11px}.canvas{min-height:320px}.legend{font-size:11px;gap:9px;padding:12px 8px}.title{flex-wrap:wrap}.tools{gap:3px}.tools button{width:27px;height:27px}.panelhead{padding:10px 12px;min-height:51px}footer{flex-wrap:wrap}#activity .small{display:none}.title h1{font-size:22px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
@@ -165,7 +166,7 @@ footer{display:flex;justify-content:space-between;gap:12px;margin-top:16px;color
 <div class="panelhead"><h2><svg class="ico"><use href="#net"/></svg>Grafo de transferencias</h2>
 <div class="tools"><span class="small">Ventana de 10 min</span><button id="minusBtn" aria-label="Alejar"><svg class="ico"><use href="#minus"/></svg></button><button id="plusBtn" aria-label="Acercar"><svg class="ico"><use href="#plus"/></svg></button><button id="fitBtn" aria-label="Ajustar vista"><svg class="ico"><use href="#fit"/></svg></button></div></div>
 <div class="canvas"><svg id="graph" role="group" aria-label="Flujo de fondos. Selecciona una operación para investigarla."></svg></div>
-<div class="legend"><span><i class="dot" style="color:var(--blue)"></i><b id="sourceLabel" style="font-weight:400">Víctima</b></span><span><i class="dot" style="color:var(--amber)"></i><b id="targetLabel" style="font-weight:400">Cuenta mula</b></span><span id="outKey"><i class="dot" style="color:var(--red)"></i>Retiro</span><i class="spacer"></i><span><i class="wire"></i>Liquidada</span><span><i class="wire cut"></i>Bloqueada</span></div>
+<div class="legend"><span><i class="dot" style="color:var(--blue)"></i><b id="sourceLabel" style="font-weight:400">Víctima</b></span><span><i class="dot" style="color:var(--amber)"></i><b id="targetLabel" style="font-weight:400">Cuenta mula</b></span><span id="outKey"><i class="dot" style="color:var(--red)"></i>Retiro</span><i class="spacer"></i><span><i class="wire"></i>Liquidada</span><span><i class="wire cut"></i>Bloqueada</span><span><i class="wire cut" style="border-color:var(--amber)"></i>Verificar</span></div>
 </section>
 <aside class="panel" aria-label="Inspección de la decisión">
 <div class="panelhead"><h2>Decisión del motor</h2><span id="decision"></span></div>
@@ -175,14 +176,14 @@ footer{display:flex;justify-content:space-between;gap:12px;margin-top:16px;color
 <div class="row small"><span>LightGBM</span><span id="threshold"></span></div></div>
 <div class="detail"><h3 id="rulesTitle">Reglas activadas</h3><div id="rules"></div></div>
 <div class="detail"><div class="row"><h3>Factores de riesgo</h3><span class="small">TreeSHAP</span></div><div id="factors"></div>
-<a id="sar" download><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Descargar Expediente SAR (JSON)</a></div>
+<a id="ros" target="_blank" rel="noopener">Exportar Dossier ROS</a><a id="sar" download><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Descargar Expediente SAR (JSON)</a></div>
 </aside>
 </div>
 <section class="panel" id="activity">
 <div class="panelhead"><h2><svg class="ico"><use href="#list"/></svg>Registro de operaciones<span id="count" class="counter">0</span></h2><span class="small">Selecciona una fila para inspeccionar la decisión</span></div>
 <div class="scroll"><table><thead><tr><th>Hora simulada</th><th>Transacción</th><th>Origen → Destino</th><th>Monto</th><th>Score</th><th>Estado</th><th>Latencia</th></tr></thead><tbody id="rows"></tbody></table></div>
 </section>
-<footer><span id="model"></span><span>Montos en BOB · Hora local UTC−4 · v0.4.0</span></footer>
+<footer><span id="model"></span><span>Montos en BOB · Hora local UTC−4 · v0.5.0</span></footer>
 </main>
 <script>
 'use strict';
@@ -195,9 +196,12 @@ const scenarios=[
  ['ato','phone','Account Takeover','Dispositivo nuevo','Ataque Account Takeover (Dispositivo nuevo)'],
  ['smishing','msg','Estafa Smishing','Vaciado rápido','Estafa Smishing (Vaciado rápido)'],
  ['ring','net','Red de cuentas mula','Multi-Hop Ring','Red de Cuentas Mula (Multi-Hop Ring)'],
+ ['challenge','phone','Verificación','Biometría u OTP','Verificación adicional'],
  ['retry','retry','Reintento idempotente','Repetir selección','Reintento Idempotente']
 ];
 const ruleText={
+ medium_risk:['Riesgo intermedio','Verificar identidad con biometría u OTP antes de liquidar.'],
+ smishing_drain:['Posible estafa','Dispositivo habitual, primer envío y vaciado alto del saldo. Solicitar biometría u OTP.'],
  velocity:['Alta velocidad','Cuatro o más intentos de salida en dos minutos.'],
  device_amount:['Dispositivo y monto','Dispositivo nuevo y monto de al menos seis veces la mediana.'],
  rapid_forwarding:['Concentración de fondos','Créditos liquidados de al menos tres cuentas en diez minutos.'],
@@ -210,7 +214,7 @@ const role=id=>id.split('-')[0];
 const money=n=>'Bs '+(n/100).toLocaleString('es-BO',{minimumFractionDigits:2,maximumFractionDigits:2});
 const percent=x=>(x*100).toFixed(2).replace('.',',');
 const latency=op=>op.elapsed_ms.toFixed(2).replace('.',',')+' ms';
-const badge=(op,ledger=false)=>'<span class="badge '+(op.settled?'':'block')+'">'+
+const badge=(op,ledger=false)=>op.score.decision==='challenge'?'<span class="badge challenge">'+icon('phone')+'Verificar</span>':'<span class="badge '+(op.settled?'':'block')+'">'+
  icon(op.settled?'check':'block')+(op.settled?(ledger?'Liquidada':'Aprobada'):'Bloqueada')+'</span>';
 function explain(f,tx){
  const n=(f.explanation.match(/[\d.]+/)||[''])[0].replace('.',',');
@@ -238,16 +242,17 @@ function explain(f,tx){
  return descriptions[f.code]||f.explanation;
 }
 function inspect(op){
- const s=op.score,r=s.triggered_rules,f=s.top_model_factors;
+ const s=op.score,r=[...s.triggered_rules,...s.challenge_reasons],f=s.top_model_factors;
+ $('ros').href='/ui/cases/'+encodeURIComponent(s.transaction_id)+'/ros?format=html';
  $('sar').href='/ui/cases/'+encodeURIComponent(s.transaction_id)+'/sar';
  $('sar').download='SAR-'+s.transaction_id+'.json';
  $('decision').innerHTML=badge(op);
  $('score').innerHTML=percent(s.model_score)+'<em>%</em>';
  $('latency').textContent=latency(op);
- $('threshold').textContent='Umbral '+Math.round(s.threshold*100)+' %';
+ $('threshold').textContent='Verificar '+Math.round(s.challenge_threshold*100)+' % · Bloquear '+Math.round(s.threshold*100)+' %';
  $('marker').style.left=(100*s.threshold)+'%';
  $('bar').style.width=(100*s.model_score)+'%';
- $('bar').style.background=s.model_score>=s.threshold?'var(--red)':'var(--mint)';
+ $('bar').style.background=s.decision==='challenge'?'var(--amber)':s.model_score>=s.threshold?'var(--red)':'var(--mint)';
  $('rulesTitle').textContent='Reglas activadas ('+r.length+')';
  $('rules').innerHTML=r.map(v=>{
   const [title,desc]=ruleText[v.code]||[v.code,v.explanation];
@@ -285,7 +290,7 @@ function diagram(){
   const [x,y]=coords[a],[u,v]=coords[b],len=Math.hypot(u-x,v-y);
   const nx=(u-x)/len,ny=(v-y)/len;
   const path='M'+(x+nx*(S+6))+' '+(y+ny*(S+6))+'L'+(u-nx*(S+12))+' '+(v-ny*(S+12));
-  const color=op.settled?palette.mint:palette.red;
+  const color=op.settled?palette.mint:op.score.decision==='challenge'?palette.gold:palette.red;
   const chosen=selected===i;
   const price=money(tx.amount_minor).replace(/[.,]00$/,'');
   const mx=(x+u)/2+(compact&&nx===0?56:0);

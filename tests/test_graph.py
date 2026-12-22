@@ -3,7 +3,7 @@ from datetime import timedelta
 import pytest
 
 from aegis_fraud.features import History
-from aegis_fraud.schema import Transfer
+from aegis_fraud.schema import Policy, Transfer
 from aegis_fraud.synthetic import START
 
 
@@ -103,3 +103,24 @@ def test_smurfing_requires_small_settled_credits_from_distinct_sources() -> None
     assert result.split_total_bob == 726
     assert [f.code for f in result.rules()] == ["smurfing"]
     assert not h.read(payment(615, "last", "pool", 12000)).rules()
+
+
+def test_live_limits_preserve_model_features() -> None:
+    h = History()
+    for i in range(3):
+        record(h, payment(i, f"payer{i}", "collector", 30000))
+    tx = payment(40, "payer3", "collector", 30000)
+    row = h.read(tx)
+    assert row.split_sources == 0 and not row.rules()
+    policy = Policy.model_validate(
+        {
+            "block_threshold": 0.5,
+            "smurfing_max_bob": "300.00",
+            "smurfing_min_senders": 4,
+            "smurfing_total_bob": "1200.00",
+        }
+    )
+    assert [r.code for r in h.policy_rules(tx, row, policy)] == ["smurfing"]
+    assert row == h.read(tx)
+    assert row.challenges(0.35, policy)[0].code == "medium_risk"
+    assert not row.challenges(0.34999, policy)

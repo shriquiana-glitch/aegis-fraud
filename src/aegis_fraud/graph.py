@@ -72,24 +72,28 @@ class SettlementGraph:
                     return True
         return False
 
+    def split(self, tx: Transfer, maximum: int) -> tuple[int, int]:
+        # Count comparable small credits plus the proposed leg, never previous attempts.
+        sources: set[str] = set()
+        total = 0
+        if tx.amount_minor <= maximum:
+            sources.add(tx.sender)
+            total = tx.amount_minor
+            for edge in self.credits.get(tx.recipient, ()):
+                if (
+                    edge.amount <= maximum
+                    and abs(edge.amount - tx.amount_minor) * 5 <= tx.amount_minor
+                ):
+                    sources.add(edge.source)
+                    total += edge.amount
+        return len(sources), total
+
     def inspect(self, tx: Transfer) -> Signals:
         self.expire(tx.timestamp)
         g = self.network
         incoming = self.credits.get(tx.sender, deque())
         outgoing = self.debits.get(tx.sender, ())
-        # Count comparable small credits plus the proposed leg, never previous attempts.
-        sources: set[str] = set()
-        total = 0
-        if tx.amount_minor <= 25_000:
-            sources.add(tx.sender)
-            total = tx.amount_minor
-            for edge in self.credits.get(tx.recipient, ()):
-                if (
-                    edge.amount <= 25_000
-                    and abs(edge.amount - tx.amount_minor) * 5 <= tx.amount_minor
-                ):
-                    sources.add(edge.source)
-                    total += edge.amount
+        sources, total = self.split(tx, 25_000)
         destinations: set[str] = set()
         if incoming:
             earliest = incoming[0].order
@@ -101,7 +105,7 @@ class SettlementGraph:
             len(destinations),
             int(self._chain(tx, incoming)),
             sum(edge.amount for edge in outgoing),
-            len(sources),
+            sources,
             total,
         )
 

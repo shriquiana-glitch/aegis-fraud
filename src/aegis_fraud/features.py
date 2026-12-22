@@ -7,7 +7,7 @@ from statistics import median
 from typing import NamedTuple
 
 from .graph import WINDOW, SettlementGraph
-from .schema import Factor, Transfer
+from .schema import Factor, Policy, Transfer
 
 LOCAL = timezone(timedelta(hours=-4))
 BURST = timedelta(minutes=2)
@@ -77,14 +77,37 @@ class Features(NamedTuple):
             else "No positive recent net credits",
         ]
 
-    def rules(self) -> list[Factor]:
+    def challenges(self, probability: float, policy: Policy) -> list[Factor]:
+        reasons = []
+        if policy.challenge_threshold <= probability < policy.block_threshold:
+            reasons.append(
+                Factor(code="medium_risk", explanation="Score requires step-up authentication")
+            )
+        if (
+            self.history_size
+            and not self.unfamiliar_device
+            and self.first_payment
+            and self.drain_10m >= policy.drain_threshold
+        ):
+            reasons.append(
+                Factor(
+                    code="smishing_drain",
+                    explanation=(
+                        f"Familiar device, new recipient, {self.drain_10m:.0%} balance drain"
+                    ),
+                )
+            )
+        return reasons
+
+    def rules(self, policy: Policy | None = None) -> list[Factor]:
         matches: list[Factor] = []
-        if self.outgoing_2m >= 3:
+        if self.outgoing_2m + 1 >= (policy.velocity_limit if policy else 4):
+            seconds = policy.velocity_window_seconds if policy else 120
             matches.append(
                 Factor(
                     code="velocity",
                     explanation=(
-                        f"At least {self.outgoing_2m + 1} attempts in two minutes, current included"
+                        f"At least {self.outgoing_2m + 1} attempts in {seconds}s, current included"
                     ),
                 )
             )
@@ -125,7 +148,9 @@ class Features(NamedTuple):
                     ),
                 )
             )
-        if self.split_sources >= 5 and self.split_total_bob >= 500:
+        if self.split_sources >= (policy.smurfing_min_senders if policy else 5) and (
+            self.split_total_bob >= (float(policy.smurfing_total_bob) if policy else 500)
+        ):
             matches.append(
                 Factor(
                     code="smurfing",
@@ -205,6 +230,16 @@ class History:
             signals.split_total / 100,
             tx.amount_minor / net if net > 0 else -1.0,
         )
+
+    def policy_rules(self, tx: Transfer, row: Features, policy: Policy) -> list[Factor]:
+        # Keep the original two-minute and BOB 250 model inputs stable.
+        if policy.velocity_window_seconds != 120:
+            cutoff = tx.timestamp - timedelta(seconds=policy.velocity_window_seconds)
+            row = row._replace(outgoing_2m=sum(at > cutoff for at in self.attempts[tx.sender]))
+        if policy.smurfing_max_bob != 250:
+            sources, total = self.graph.split(tx, int(policy.smurfing_max_bob * 100))
+            row = row._replace(split_sources=sources, split_total_bob=total / 100)
+        return row.rules(policy)
 
     def attempt(self, tx: Transfer) -> None:
         self.check_time(tx.timestamp)

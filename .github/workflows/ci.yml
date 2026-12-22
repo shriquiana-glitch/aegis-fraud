@@ -5,6 +5,15 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_PASSWORD: ephemeral-ci-only
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -15,6 +24,17 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked mypy --strict
       - run: uv run --locked pytest
+        env:
+          AEGIS_TEST_POSTGRES: postgresql://postgres:ephemeral-ci-only@127.0.0.1:5432/postgres
       - run: uv run --locked aegis-train
       - name: Smoke-test concurrent scoring and chart generation
         run: uv run --locked python benchmarks/load_test.py --clients 2 --warmup 4 --requests 20 --output artifacts/smoke
+      - name: Verify hardened Compose deployment
+        run: |
+          python3 deploy/init_secrets.py
+          docker compose config --quiet
+          docker compose up -d --build --wait --wait-timeout 120
+          curl -fsS http://127.0.0.1:8000/healthz
+          curl -fsS -H "X-API-Key: $(cat secrets/api_key)" http://127.0.0.1:8000/v1/policy
+      - if: always()
+        run: docker compose down

@@ -5,12 +5,14 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from aegis_fraud.cases import reconstruct
 from aegis_fraud.engine import Artifact, Engine
 from aegis_fraud.features import OutOfOrder
 from aegis_fraud.schema import Settlement, Transfer
+from aegis_fraud.security import Tokens
 from aegis_fraud.store import Conflict, Ledger
 from aegis_fraud.synthetic import START
+
+TOKENS = Tokens(b"test-only-salt-32-characters-00001")
 
 
 def transfer(txid: str, source: str, target: str, minute: int) -> Transfer:
@@ -32,7 +34,7 @@ def confirm(tx: Transfer) -> Settlement:
 def test_rollback_and_restart_with_new_model(model_path: Path, tmp_path: Path) -> None:
     path = tmp_path / "ledger.sqlite3"
     artifact = Artifact.load(model_path)
-    ledger = Ledger(path, Engine(artifact))
+    ledger = Ledger(path, Engine(artifact), TOKENS)
     tx = transfer("one", "alice", "bob", 0)
     try:
         features = ledger.history.read(tx)
@@ -54,29 +56,32 @@ def test_rollback_and_restart_with_new_model(model_path: Path, tmp_path: Path) -
         ledger.db.close()
 
     replacement = artifact.model_copy(update={"threshold": 0.00001})
-    restarted = Ledger(path, Engine(replacement))
+    restarted = Ledger(path, Engine(replacement), TOKENS)
     try:
         assert restarted.engine.version != first.model_version
-        case = reconstruct(restarted.db, restarted.engine, "one")
+        case = restarted.case("one")
         assert case and case.score.model_version == first.model_version
         assert case.score.top_model_factors == expected
         assert not case.graph.settlements
         assert restarted.score(tx) == first
         assert restarted.settle(confirm(tx)) == confirm(tx)
         assert restarted.history.graph.network.number_of_edges() == 1
-        assert restarted.history.read(tx).outgoing_2m == 1
-        assert dict(restarted.db.execute("SELECT * FROM balances")) == {"alice": -1500, "bob": 1500}
+        assert restarted.history.read(TOKENS.transfer(tx)).outgoing_2m == 1
+        assert dict(restarted.db.execute("SELECT * FROM balances")) == {
+            TOKENS.digest("account", "alice"): -1500,
+            TOKENS.digest("account", "bob"): 1500,
+        }
     finally:
         restarted.db.close()
 
 
 def test_group_conflict_and_rollback(model_path: Path, tmp_path: Path) -> None:
-    ledger = Ledger(tmp_path / "group.db", Engine(Artifact.load(model_path)))
+    ledger = Ledger(tmp_path / "group.db", Engine(Artifact.load(model_path)), TOKENS)
     tx = transfer("one", "a", "b", 1)
     second = transfer("two", "a", "c", 2)
     try:
         ledger.db.execute("""CREATE TRIGGER abort_batch BEFORE INSERT ON events
-              WHEN NEW.txid='two' BEGIN SELECT RAISE(ABORT,'failed'); END""")
+              WHEN NEW.seq=2 BEGIN SELECT RAISE(ABORT,'failed'); END""")
         with pytest.raises(sqlite3.IntegrityError):
             ledger.score_batch([tx, second])
         assert ledger.db.execute("SELECT count(*) FROM events").fetchone() == (0,)
@@ -87,14 +92,32 @@ def test_group_conflict_and_rollback(model_path: Path, tmp_path: Path) -> None:
         )
         assert first == retry and ok == ledger.score(second)
         assert isinstance(conflict, Conflict) and isinstance(late, OutOfOrder)
-        assert ledger.history.read(second).outgoing_2m == 2
+        assert ledger.history.read(TOKENS.transfer(second)).outgoing_2m == 2
     finally:
         ledger.db.close()
 
 
+def test_salt_mismatch_and_legacy_journal_fail_closed(model_path: Path, tmp_path: Path) -> None:
+    engine = Engine(Artifact.load(model_path))
+    path = tmp_path / "identity.db"
+    ledger = Ledger(path, engine, TOKENS)
+    ledger.score(transfer("test", "member", "store", 0))
+    ledger.db.close()
+    with pytest.raises(RuntimeError, match="SALT"):
+        Ledger(path, engine, Tokens(b"x" * 32))
+    db = sqlite3.connect(path)
+    try:
+        db.execute("DROP TABLE ledger_identity")
+        db.commit()
+    finally:
+        db.close()
+    with pytest.raises(RuntimeError, match="Legacy"):
+        Ledger(path, engine, TOKENS)
+
+
 def test_blocked_and_pending_never_form_chains(model_path: Path, tmp_path: Path) -> None:
     engine = Engine(Artifact.load(model_path).model_copy(update={"threshold": 1.0}))
-    ledger = Ledger(tmp_path / "flows.sqlite3", engine)
+    ledger = Ledger(tmp_path / "flows.sqlite3", engine, TOKENS)
     try:
         first = transfer("one", "victim", "a", 0)
         second = transfer("two", "a", "b", 1)
@@ -114,7 +137,7 @@ def test_blocked_and_pending_never_form_chains(model_path: Path, tmp_path: Path)
         with pytest.raises(Conflict):
             ledger.settle(confirm(last))
         assert ledger.history.graph.network.number_of_edges() == 2
-        assert "sink" not in ledger.history.graph.network
+        assert TOKENS.digest("account", "sink") not in ledger.history.graph.network
         assert ledger.score(last) == blocked
     finally:
         ledger.db.close()

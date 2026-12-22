@@ -1,4 +1,4 @@
-"""SQLite is the source of truth. Each worker projects the same committed event log."""
+"""The SQL ledger is the source of truth. Each worker projects the same committed event log."""
 
 import asyncio
 import json
@@ -7,12 +7,16 @@ from collections import deque
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
+from typing import Protocol
 
 from .cases import reconstruct
+from .database import ConnectionType
 from .engine import Engine
-from .features import Features, History, OutOfOrder
-from .schema import CaseReport, Score, Settlement, Transfer
+from .features import LOCAL, Features, History, OutOfOrder
+from .schema import CaseReport, PolicyUpdate, PolicyVersion, Score, Settlement, Transfer
+from .security import Tokens
 
 
 class Conflict(ValueError):
@@ -27,8 +31,10 @@ SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=FULL;
 PRAGMA wal_autocheckpoint=4096;
+"""
+TABLES = """
 CREATE TABLE IF NOT EXISTS events (
-    seq INTEGER PRIMARY KEY,
+    seq BIGINT PRIMARY KEY,
     txid TEXT NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('score','settle')),
     transfer TEXT NOT NULL,
@@ -37,35 +43,92 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE TABLE IF NOT EXISTS balances (
     account TEXT PRIMARY KEY,
-    net_minor INTEGER NOT NULL
-) STRICT;
+    net_minor BIGINT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS settlement_seq ON events(seq) WHERE kind='settle';
 CREATE TABLE IF NOT EXISTS models(version TEXT PRIMARY KEY, artifact TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS evidence(seq INTEGER PRIMARY KEY, features TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS evidence(seq BIGINT PRIMARY KEY, features TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ledger_identity(id INTEGER PRIMARY KEY, marker TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS policy_audit(
+    version BIGINT PRIMARY KEY, actor TEXT NOT NULL, reason TEXT NOT NULL,
+    changed_at TEXT NOT NULL, policy TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attestations(reference TEXT PRIMARY KEY,txid TEXT UNIQUE NOT NULL);
 """
 
 
-class Ledger:
-    """Use on a single thread. BEGIN IMMEDIATE also serializes independent processes."""
+class Journal[DB: ConnectionType]:
+    """Mutations run under BEGIN IMMEDIATE or a transaction-scoped PostgreSQL lock."""
 
-    def __init__(self, path: Path, engine: Engine) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path, isolation_level=None, timeout=5)
+    def __init__(self, db: DB, engine: Engine, tokens: Tokens) -> None:
+        self.db = db
         self.engine = engine
+        self.tokens = tokens
+        self.invalidate()
+
+    def invalidate(self) -> None:
         self.history = History()
         self.cursor = 0
-        try:
-            self.db.executescript(SCHEMA)
-            self.db.execute(
-                "INSERT OR IGNORE INTO models VALUES (?,?)",
-                (engine.version, engine.artifact.model_dump_json()),
+
+    def initialize(self) -> None:
+        marker = self.tokens.digest("ledger", "aegis-v5")
+        saved = self.db.execute("SELECT marker FROM ledger_identity WHERE id=1").fetchone()
+        if saved is None:
+            if (
+                self.db.execute("SELECT 1 FROM events LIMIT 1").fetchone()
+                or self.db.execute("SELECT 1 FROM balances LIMIT 1").fetchone()
+            ):
+                raise RuntimeError("Legacy ledger detected. Use a new DB or migrate offline.")
+            self.db.execute("INSERT INTO ledger_identity VALUES (1,?)", (marker,))
+            self._audit(self.engine.policy, "system", "initial")
+        elif saved[0] != marker:
+            raise RuntimeError("AEGIS_HASH_SALT does not match this ledger")
+        self.db.execute(
+            "INSERT INTO models VALUES (?,?) ON CONFLICT(version) DO NOTHING",
+            (self.engine.version, self.engine.artifact.model_dump_json()),
+        )
+        self._sync()
+
+    def _audit(self, policy: PolicyVersion, user: str, reason: str) -> None:
+        self.db.execute(
+            "INSERT INTO policy_audit VALUES (?,?,?,?,?)",
+            (
+                policy.version,
+                self.tokens.digest("operator", user),
+                reason,
+                datetime.now(LOCAL).isoformat(),
+                policy.model_dump_json(),
+            ),
+        )
+
+    def policy(self, change: PolicyUpdate | None = None) -> PolicyVersion:
+        with self._transaction():
+            current = self.engine.policy
+            if change is None:
+                return current
+            if change.expected_version != current.version:
+                raise Conflict("Policy version changed. Read current settings.")
+            new = PolicyVersion(
+                **change.model_dump(exclude={"user", "reason", "expected_version"}),
+                version=current.version + 1,
             )
-            self._sync()
-        except BaseException:
-            self.db.close()
-            raise
+            self._audit(new, change.user, change.reason)
+            self.engine.policy = new
+            return new
+
+    def case(self, txid: str) -> CaseReport | None:
+        found = reconstruct(self.db, self.engine, self.tokens.digest("transaction", txid))
+        if found:
+            found.transaction = found.transaction.model_copy(update={"transaction_id": txid})
+            found.score.transaction_id = txid
+        return found
 
     def _sync(self) -> None:
+        current = self.db.execute(
+            "SELECT policy FROM policy_audit ORDER BY version DESC LIMIT 1"
+        ).fetchone()
+        assert current
+        self.engine.policy = PolicyVersion.model_validate_json(current[0])
         for seq, kind, payload, result in self.db.execute(
             "SELECT seq,kind,transfer,result FROM events WHERE seq > ? ORDER BY seq",
             (self.cursor,),
@@ -79,6 +142,10 @@ class Ledger:
 
     @contextmanager
     def _transaction(self) -> Iterator[None]:
+        if not isinstance(self.db, sqlite3.Connection):
+            self._sync()
+            yield
+            return
         self.db.execute("BEGIN IMMEDIATE")
         try:
             self._sync()
@@ -109,6 +176,9 @@ class Ledger:
     def score_batch(self, requests: list[Transfer]) -> list[Score | Conflict | OutOfOrder]:
         # The private projection is inaccessible to readers until commit. A failed
         # write discards it and the next transaction replays the committed log.
+        raw = requests
+        requests = [self.tokens.transfer(tx) for tx in raw]
+        matches = []
         pending: dict[str, tuple[Transfer, int]] = {}
         items: list[tuple[Transfer, Features]] = []
         results: list[int | Score | Conflict | OutOfOrder] = []
@@ -138,68 +208,119 @@ class Ledger:
                         results.append(Score.model_validate_json(previous[1]))
                         continue
                     row = self.history.read(tx)
+                    matches.append(self.history.policy_rules(tx, row, self.engine.policy))
                     self.history.attempt(tx)
                     pending[tx.transaction_id] = (tx, len(items))
                     results.append(len(items))
                     items.append((tx, row))
                 except (Conflict, OutOfOrder) as exc:
                     results.append(exc)
-            decisions = self.engine.batch(items)
+            decisions = self.engine.batch(items, matches)
             if items:
-                # One SQL statement per table. SQLite assigns consecutive rowids
-                # inside our exclusive writer transaction on this append-only journal.
-                event_values = ",".join(["(?,'score',?,?)"] * len(items))
-                evidence_values = ",".join(["(?,?)"] * len(items))
-                args: list[str] = []
-                for (tx, _), decision in zip(items, decisions, strict=True):
+                values = ",".join(["(?,?,'score',?,?)"] * len(items))
+                evidence = ",".join(["(?,?)"] * len(items))
+                args: list[str | int] = []
+                snapshots: list[str | int] = []
+                for (tx, row), decision in zip(items, decisions, strict=True):
+                    self.cursor += 1
                     args.extend(
-                        [tx.transaction_id, tx.model_dump_json(), decision.model_dump_json()]
+                        [
+                            self.cursor,
+                            tx.transaction_id,
+                            tx.model_dump_json(),
+                            decision.model_dump_json(),
+                        ]
                     )
-                insert = self.db.execute(
-                    "INSERT INTO events(txid,kind,transfer,result) VALUES " + event_values, args
-                )
-                assert insert.lastrowid is not None
-                if insert.lastrowid != self.cursor + len(items):
-                    raise sqlite3.DatabaseError("Unexpected event sequence")
+                    snapshots.extend([self.cursor, json.dumps(row)])
                 self.db.execute(
-                    "INSERT INTO evidence VALUES " + evidence_values,
-                    [
-                        value
-                        for i, (_, row) in enumerate(items, 1)
-                        for value in (self.cursor + i, json.dumps(row))
-                    ],
+                    "INSERT INTO events(seq,txid,kind,transfer,result) VALUES " + values, args
                 )
-                self.cursor = insert.lastrowid
-        return [decisions[r] if isinstance(r, int) else r for r in results]
+                self.db.execute("INSERT INTO evidence VALUES " + evidence, snapshots)
+        resolved: list[Score | Conflict | OutOfOrder] = []
+        for tx, item in zip(raw, results, strict=True):
+            value = decisions[item] if isinstance(item, int) else item
+            if isinstance(value, Score):
+                value = value.model_copy(update={"transaction_id": tx.transaction_id})
+            resolved.append(value)
+        return resolved
 
     def settle(self, event: Settlement) -> Settlement:
+        original_event = event
+        reference = event.step_up_reference
+        event = event.model_copy(
+            update={
+                "transaction_id": self.tokens.digest("transaction", event.transaction_id),
+                "step_up_reference": self.tokens.digest("attestation", reference)
+                if reference
+                else None,
+            }
+        )
         with self._transaction():
             txid = event.transaction_id
             existing = self._find(txid, "settle")
             if existing:
                 if Settlement.model_validate_json(existing[1]) != event:
                     raise Conflict("Settlement timestamp already recorded")
-                return event
+                return original_event
             original = self._find(txid, "score")
             if not original:
                 raise UnknownTransfer("Score the transfer before settlement")
-            if Score.model_validate_json(original[1]).decision != "allow":
+            action = Score.model_validate_json(original[1]).decision
+            if action == "block":
                 raise Conflict("A blocked transfer cannot settle")
+            if (action == "challenge") != bool(event.step_up_reference):
+                raise Conflict("A challenge requires a verified step-up reference")
             self.history.check_time(event.settled_at)
+            if event.step_up_reference:
+                if self.db.execute(
+                    "SELECT 1 FROM attestations WHERE reference=?", (event.step_up_reference,)
+                ).fetchone():
+                    raise Conflict("Step-up reference already consumed")
+                self.db.execute(
+                    "INSERT INTO attestations VALUES (?,?)", (event.step_up_reference, txid)
+                )
             tx = Transfer.model_validate_json(original[0])
-            insert = self.db.execute(
-                "INSERT INTO events(txid,kind,transfer,result) VALUES (?,'settle',?,?)",
-                (txid, original[0], event.model_dump_json()),
+            self.cursor += 1
+            self.db.execute(
+                "INSERT INTO events(seq,txid,kind,transfer,result) VALUES (?,?,'settle',?,?)",
+                (self.cursor, txid, original[0], event.model_dump_json()),
             )
             self.db.executemany(
                 """INSERT INTO balances(account,net_minor) VALUES (?,?)
-                   ON CONFLICT(account) DO UPDATE SET net_minor=net_minor+excluded.net_minor""",
+                   ON CONFLICT(account) DO UPDATE
+                   SET net_minor=balances.net_minor+excluded.net_minor""",
                 [(tx.sender, -tx.amount_minor), (tx.recipient, tx.amount_minor)],
             )
-            assert insert.lastrowid is not None
             self.history.settle(tx, event.settled_at)
-            self.cursor = insert.lastrowid
-            return event
+            return original_event
+
+
+class Ledger(Journal[sqlite3.Connection]):
+    def __init__(self, path: Path, engine: Engine, tokens: Tokens) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        super().__init__(sqlite3.connect(path, isolation_level=None, timeout=5), engine, tokens)
+        try:
+            self.db.executescript(
+                SCHEMA
+                + TABLES.replace(
+                    "net_minor BIGINT NOT NULL",
+                    "net_minor BIGINT NOT NULL CHECK(typeof(net_minor)='integer')",
+                )
+            )
+            self.db.execute("BEGIN IMMEDIATE")
+            self.initialize()
+            self.db.commit()
+        except BaseException:
+            self.db.close()
+            raise
+
+
+class Store(Protocol):
+    async def score(self, tx: Transfer) -> Score: ...
+    async def settle(self, event: Settlement) -> Settlement: ...
+    async def case(self, txid: str) -> CaseReport | None: ...
+    async def policy(self, change: PolicyUpdate | None = None) -> PolicyVersion: ...
+    async def close(self) -> None: ...
 
 
 class AsyncLedger:
@@ -212,10 +333,12 @@ class AsyncLedger:
         self.draining: asyncio.Task[None] | None = None
 
     @classmethod
-    async def open(cls, path: Path, engine: Engine) -> "AsyncLedger":
+    async def open(cls, path: Path, engine: Engine, tokens: Tokens) -> "AsyncLedger":
         worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ledger")
         try:
-            ledger = await asyncio.get_running_loop().run_in_executor(worker, Ledger, path, engine)
+            ledger = await asyncio.get_running_loop().run_in_executor(
+                worker, Ledger, path, engine, tokens
+            )
         except BaseException:
             worker.shutdown()
             raise
@@ -254,8 +377,11 @@ class AsyncLedger:
         )
 
     async def case(self, txid: str) -> CaseReport | None:
+        return await asyncio.get_running_loop().run_in_executor(self.worker, self.ledger.case, txid)
+
+    async def policy(self, change: PolicyUpdate | None = None) -> PolicyVersion:
         return await asyncio.get_running_loop().run_in_executor(
-            self.worker, reconstruct, self.ledger.db, self.ledger.engine, txid
+            self.worker, self.ledger.policy, change
         )
 
     async def close(self) -> None:

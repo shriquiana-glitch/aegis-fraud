@@ -6,13 +6,14 @@ import sqlite3
 import networkx as nx
 from fastapi import HTTPException, Response
 
+from .database import ConnectionType
 from .engine import Artifact, Engine
 from .features import Features
 from .graph import WINDOW
 from .schema import CaseEdge, CaseGraph, CaseReport, Score, Settlement, Transfer
 
 
-def reconstruct(db: sqlite3.Connection, engine: Engine, txid: str) -> CaseReport | None:
+def reconstruct(db: ConnectionType, engine: Engine, txid: str) -> CaseReport | None:
     row = db.execute(
         """SELECT e.seq,transfer,result,features FROM events e
            LEFT JOIN evidence a ON a.seq=e.seq WHERE txid=? AND kind='score'""",
@@ -61,7 +62,14 @@ def reconstruct(db: sqlite3.Connection, engine: Engine, txid: str) -> CaseReport
     nodes = nx.node_connected_component(graph, tx.sender) | nx.node_connected_component(
         graph, tx.recipient
     )
+    from .schema import PolicyVersion
+
+    policy = db.execute(
+        "SELECT policy FROM policy_audit WHERE version=?", (score.policy_version,)
+    ).fetchone()
     return CaseReport(
+        feature_values=Features(*json.loads(features))._asdict() if features else {},
+        policy=PolicyVersion.model_validate_json(policy[0]) if policy else None,
         transaction=tx,
         score=score,
         score_sequence=seq,

@@ -20,6 +20,7 @@ from sklearn.metrics import (
 
 from .engine import DEFAULT_MODEL, Artifact
 from .features import Features, History
+from .schema import Policy
 from .synthetic import START, Event, generate
 
 type Labels = NDArray[np.bool_]
@@ -136,8 +137,28 @@ def train(output: Path, seed: int = 42, days: int = 40, daily: int = 1500) -> di
     artifact = Artifact(threshold=threshold, model=model.model_to_string())
     _, validation, validation_scenarios = replay(model, history, events[a:b], threshold)
     audit: Counter[str] = Counter()
-    scores, blocked, scenarios = replay(model, history, events[b:], threshold, audit)
+    observed: list[Features] = []
+    scores, blocked, scenarios = replay(model, history, events[b:], threshold, audit, observed)
     test = np.asarray(scenarios) != "legitimate"
+    policy = Policy.initial(threshold)
+    # Shadow step-up decisions on the same approval history. Assume all challenges pass.
+    challenged = np.asarray(
+        [
+            not denied and bool(row.challenges(float(value), policy))
+            for row, value, denied in zip(observed, scores, blocked, strict=True)
+        ],
+        dtype=np.bool_,
+    )
+    actions = {
+        name: {
+            "block": int((blocked & mask).sum()),
+            "challenge": int((challenged & mask).sum()),
+            "allow": int((~(challenged | blocked) & mask).sum()),
+            "intervention_rate": float((challenged | blocked)[mask].mean()),
+        }
+        for name in sorted(set(scenarios))
+        for mask in [np.asarray(scenarios) == name]
+    }
     precision, recall, _ = precision_recall_curve(test, scores)
     report: dict[str, object] = {
         "version": artifact.version,
@@ -146,6 +167,8 @@ def train(output: Path, seed: int = 42, days: int = 40, daily: int = 1500) -> di
         "daily": daily,
         "counts": {"train": a, "validation": len(validation), "test": len(test)},
         "threshold": threshold,
+        "policy": policy.model_dump(mode="json"),
+        "actions": actions,
         "validation": summarize(np.asarray(validation_scenarios) != "legitimate", validation),
         "mule_settlement_audit": dict(audit),
         "test_scenarios": dict(Counter(scenarios)),

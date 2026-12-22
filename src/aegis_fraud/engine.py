@@ -8,7 +8,7 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from .features import Features
-from .schema import Factor, Score, Transfer
+from .schema import Factor, Policy, PolicyVersion, Score, Transfer
 
 DEFAULT_MODEL = Path("artifacts/model.json")
 
@@ -36,29 +36,36 @@ class Engine:
         self.threshold = artifact.threshold
         self.version = artifact.version
         self.artifact = artifact
+        self.policy = PolicyVersion(**Policy.initial(artifact.threshold).model_dump(), version=1)
 
     def decide(self, tx: Transfer, features: Features) -> Score:
         return self.batch([(tx, features)])[0]
 
-    def batch(self, items: list[tuple[Transfer, Features]]) -> list[Score]:
+    def batch(
+        self, items: list[tuple[Transfer, Features]], matches: list[list[Factor]] | None = None
+    ) -> list[Score]:
         if not items:
             return []
         matrix = np.asarray([row for _, row in items], dtype=np.float64)
         probabilities = np.asarray(self.model.predict(matrix, num_threads=1))
-        decisions = []
+        decisions: list[Score] = []
         for (tx, features), raw in zip(items, probabilities, strict=True):
             probability = float(raw)
-            rules = features.rules()
-            block = bool(rules) or probability >= self.threshold
+            rules = features.rules(self.policy) if matches is None else matches[len(decisions)]
+            block = bool(rules) or probability >= self.policy.block_threshold
+            reasons = [] if block else features.challenges(probability, self.policy)
             decisions.append(
                 Score(
                     transaction_id=tx.transaction_id,
-                    decision="block" if block else "allow",
+                    decision="block" if block else ("challenge" if reasons else "allow"),
+                    challenge_reasons=reasons,
+                    challenge_threshold=self.policy.challenge_threshold,
+                    policy_version=self.policy.version,
                     model_score=probability,
-                    threshold=self.threshold,
+                    threshold=self.policy.block_threshold,
                     model_version=self.version,
                     triggered_rules=rules,
-                    top_model_factors=self.explain(features) if block else [],
+                    top_model_factors=self.explain(features) if block or reasons else [],
                 )
             )
         return decisions
