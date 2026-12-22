@@ -9,7 +9,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from .database import Postgres
 from .engine import Engine
 from .features import OutOfOrder
-from .schema import CaseReport, PolicyUpdate, PolicyVersion, Score, Settlement, Transfer
+from .schema import (
+    CaseReport,
+    PolicyUpdate,
+    PolicyVersion,
+    Score,
+    Settlement,
+    ShadowAlert,
+    Transfer,
+)
 from .security import Tokens, secret
 from .store import TABLES, Conflict, Journal, UnknownTransfer
 
@@ -87,3 +95,6 @@ class PostgresLedger:
 
     async def close(self) -> None:
         await self.pool.dispose()
+
+    async def alerts(self, after: int, limit: int) -> list[ShadowAlert]:
+        return await self._run(lambda j: j.alerts(after, limit))

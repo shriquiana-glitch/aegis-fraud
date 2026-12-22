@@ -1,0 +1,83 @@
+{
+  "model": "b1bccee23e6a8100",
+  "policy": {
+    "qr_daily_limit_bob": null,
+    "probing_window_seconds": 600,
+    "bonus_dates": [],
+    "aguinaldo_days": [
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+    ],
+    "block_threshold": 0.45,
+    "challenge_threshold": 0.35,
+    "velocity_window_seconds": 120,
+    "velocity_limit": 4,
+    "smurfing_max_bob": "250",
+    "smurfing_total_bob": "500",
+    "smurfing_min_senders": 5,
+    "drain_threshold": 0.8,
+    "version": 1
+  },
+  "scenarios": {
+    "near_per_payment_cap": {
+      "attempts": 6,
+      "allow": 1,
+      "block": 4,
+      "challenge": 1,
+      "smurfing_matches": 2,
+      "first_intervention": 2
+    },
+    "below_aggregate": {
+      "attempts": 5,
+      "allow": 2,
+      "block": 3,
+      "challenge": 0,
+      "smurfing_matches": 0,
+      "first_intervention": 3
+    },
+    "cross_aggregate": {
+      "attempts": 6,
+      "allow": 2,
+      "block": 4,
+      "challenge": 0,
+      "smurfing_matches": 1,
+      "first_intervention": 3
+    },
+    "spaced_two_minutes": {
+      "attempts": 8,
+      "allow": 2,
+      "block": 6,
+      "challenge": 0,
+      "smurfing_matches": 4,
+      "first_intervention": 3
+    },
+    "spaced_three_minutes": {
+      "attempts": 8,
+      "allow": 2,
+      "block": 6,
+      "challenge": 0,
+      "smurfing_matches": 0,
+      "first_intervention": 3
+    },
+    "varied_amounts": {
+      "attempts": 6,
+      "allow": 6,
+      "block": 0,
+      "challenge": 0,
+      "smurfing_matches": 0,
+      "first_intervention": null
+    },
+    "legitimate_group_control": {
+      "attempts": 5,
+      "allow": 1,
+      "block": 3,
+      "challenge": 1,
+      "smurfing_matches": 1,
+      "first_intervention": 2
+    }
+  }
+}

@@ -24,7 +24,7 @@ def reconstruct(db: ConnectionType, engine: Engine, txid: str) -> CaseReport | N
     seq, raw, result, features = row
     tx = Transfer.model_validate_json(raw)
     score = Score.model_validate_json(result)
-    if features and score.decision == "allow":
+    if features and score.recommendation == "allow":
         if engine.version != score.model_version:
             saved = db.execute(
                 "SELECT artifact FROM models WHERE version=?", (score.model_version,)

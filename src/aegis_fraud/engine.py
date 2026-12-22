@@ -7,8 +7,9 @@ import lightgbm as lgb
 import numpy as np
 from pydantic import BaseModel, Field
 
+from .bolivia import assess
 from .features import Features
-from .schema import Factor, Policy, PolicyVersion, Score, Transfer
+from .schema import Action, Factor, LocalRisk, Mode, Policy, PolicyVersion, Score, Transfer
 
 DEFAULT_MODEL = Path("artifacts/model.json")
 
@@ -29,7 +30,8 @@ class Artifact(BaseModel):
 
 
 class Engine:
-    def __init__(self, artifact: Artifact) -> None:
+    def __init__(self, artifact: Artifact, mode: Mode = "enforce") -> None:
+        self.mode = mode
         self.model = lgb.Booster(model_str=artifact.model)
         if self.model.feature_name() != list(Features._fields):
             raise ValueError("Incompatible feature schema")
@@ -42,7 +44,10 @@ class Engine:
         return self.batch([(tx, features)])[0]
 
     def batch(
-        self, items: list[tuple[Transfer, Features]], matches: list[list[Factor]] | None = None
+        self,
+        items: list[tuple[Transfer, Features]],
+        matches: list[list[Factor]] | None = None,
+        local: list[LocalRisk] | None = None,
     ) -> list[Score]:
         if not items:
             return []
@@ -53,11 +58,20 @@ class Engine:
             probability = float(raw)
             rules = features.rules(self.policy) if matches is None else matches[len(decisions)]
             block = bool(rules) or probability >= self.policy.block_threshold
+            context = (
+                local[len(decisions)] if local is not None else assess(tx, features, self.policy)
+            )
             reasons = [] if block else features.challenges(probability, self.policy)
+            if not block:
+                reasons.extend(context.signals)
+            action: Action = "block" if block else ("challenge" if reasons else "allow")
             decisions.append(
                 Score(
                     transaction_id=tx.transaction_id,
-                    decision="block" if block else ("challenge" if reasons else "allow"),
+                    mode=self.mode,
+                    bolivia=context,
+                    recommendation=action,
+                    decision="allow" if self.mode == "shadow" else action,
                     challenge_reasons=reasons,
                     challenge_threshold=self.policy.challenge_threshold,
                     policy_version=self.policy.version,

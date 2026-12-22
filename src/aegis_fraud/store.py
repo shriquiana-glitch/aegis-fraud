@@ -11,11 +11,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
+from .bolivia import assess
 from .cases import reconstruct
 from .database import ConnectionType
 from .engine import Engine
 from .features import LOCAL, Features, History, OutOfOrder
-from .schema import CaseReport, PolicyUpdate, PolicyVersion, Score, Settlement, Transfer
+from .schema import (
+    CaseReport,
+    PolicyUpdate,
+    PolicyVersion,
+    Score,
+    Settlement,
+    ShadowAlert,
+    Transfer,
+)
 from .security import Tokens
 
 
@@ -54,6 +63,7 @@ CREATE TABLE IF NOT EXISTS policy_audit(
     changed_at TEXT NOT NULL, policy TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS attestations(reference TEXT PRIMARY KEY,txid TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS shadow_alerts(seq BIGINT PRIMARY KEY, alert TEXT NOT NULL);
 """
 
 
@@ -71,7 +81,9 @@ class Journal[DB: ConnectionType]:
         self.cursor = 0
 
     def initialize(self) -> None:
-        marker = self.tokens.digest("ledger", "aegis-v5")
+        # Phase 5 ledgers can continue enforcing. Never mix enforcement and observation.
+        purpose = "aegis-shadow-v6" if self.engine.mode == "shadow" else "aegis-v5"
+        marker = self.tokens.digest("ledger", purpose)
         saved = self.db.execute("SELECT marker FROM ledger_identity WHERE id=1").fetchone()
         if saved is None:
             if (
@@ -82,7 +94,7 @@ class Journal[DB: ConnectionType]:
             self.db.execute("INSERT INTO ledger_identity VALUES (1,?)", (marker,))
             self._audit(self.engine.policy, "system", "initial")
         elif saved[0] != marker:
-            raise RuntimeError("AEGIS_HASH_SALT does not match this ledger")
+            raise RuntimeError("AEGIS_HASH_SALT or AEGIS_MODE does not match this ledger")
         self.db.execute(
             "INSERT INTO models VALUES (?,?) ON CONFLICT(version) DO NOTHING",
             (self.engine.version, self.engine.artifact.model_dump_json()),
@@ -122,6 +134,14 @@ class Journal[DB: ConnectionType]:
             found.transaction = found.transaction.model_copy(update={"transaction_id": txid})
             found.score.transaction_id = txid
         return found
+
+    def alerts(self, after: int, limit: int) -> list[ShadowAlert]:
+        return [
+            ShadowAlert.model_validate_json(row[0])
+            for row in self.db.execute(
+                "SELECT alert FROM shadow_alerts WHERE seq>? ORDER BY seq LIMIT ?", (after, limit)
+            )
+        ]
 
     def _sync(self) -> None:
         current = self.db.execute(
@@ -179,6 +199,7 @@ class Journal[DB: ConnectionType]:
         raw = requests
         requests = [self.tokens.transfer(tx) for tx in raw]
         matches = []
+        local_risk = []
         pending: dict[str, tuple[Transfer, int]] = {}
         items: list[tuple[Transfer, Features]] = []
         results: list[int | Score | Conflict | OutOfOrder] = []
@@ -208,6 +229,7 @@ class Journal[DB: ConnectionType]:
                         results.append(Score.model_validate_json(previous[1]))
                         continue
                     row = self.history.read(tx)
+                    local_risk.append(assess(tx, row, self.engine.policy, self.history))
                     matches.append(self.history.policy_rules(tx, row, self.engine.policy))
                     self.history.attempt(tx)
                     pending[tx.transaction_id] = (tx, len(items))
@@ -215,7 +237,7 @@ class Journal[DB: ConnectionType]:
                     items.append((tx, row))
                 except (Conflict, OutOfOrder) as exc:
                     results.append(exc)
-            decisions = self.engine.batch(items, matches)
+            decisions = self.engine.batch(items, matches, local_risk)
             if items:
                 values = ",".join(["(?,?,'score',?,?)"] * len(items))
                 evidence = ",".join(["(?,?)"] * len(items))
@@ -232,6 +254,32 @@ class Journal[DB: ConnectionType]:
                         ]
                     )
                     snapshots.extend([self.cursor, json.dumps(row)])
+                    if decision.mode == "shadow" and decision.recommendation != "allow":
+                        alert = ShadowAlert(
+                            sequence=self.cursor,
+                            transaction_token=tx.transaction_id,
+                            timestamp=tx.timestamp,
+                            recommendation=decision.recommendation,
+                            model_score=decision.model_score,
+                            policy_version=decision.policy_version,
+                            signals=sorted(
+                                {
+                                    r.code
+                                    for r in decision.triggered_rules
+                                    + decision.challenge_reasons
+                                    + decision.bolivia.signals
+                                }
+                                | (
+                                    {"model_threshold"}
+                                    if decision.model_score >= decision.threshold
+                                    else set()
+                                )
+                            ),
+                        )
+                        self.db.execute(
+                            "INSERT INTO shadow_alerts VALUES (?,?)",
+                            (self.cursor, alert.model_dump_json()),
+                        )
                 self.db.execute(
                     "INSERT INTO events(seq,txid,kind,transfer,result) VALUES " + values, args
                 )
@@ -316,6 +364,7 @@ class Ledger(Journal[sqlite3.Connection]):
 
 
 class Store(Protocol):
+    async def alerts(self, after: int, limit: int) -> list[ShadowAlert]: ...
     async def score(self, tx: Transfer) -> Score: ...
     async def settle(self, event: Settlement) -> Settlement: ...
     async def case(self, txid: str) -> CaseReport | None: ...
@@ -382,6 +431,11 @@ class AsyncLedger:
     async def policy(self, change: PolicyUpdate | None = None) -> PolicyVersion:
         return await asyncio.get_running_loop().run_in_executor(
             self.worker, self.ledger.policy, change
+        )
+
+    async def alerts(self, after: int, limit: int) -> list[ShadowAlert]:
+        return await asyncio.get_running_loop().run_in_executor(
+            self.worker, self.ledger.alerts, after, limit
         )
 
     async def close(self) -> None:

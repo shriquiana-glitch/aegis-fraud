@@ -124,6 +124,14 @@ def dashboard() -> APIRouter:
             },
         )
 
+    @router.get("/example.csv")
+    async def sample() -> Response:
+        return Response(
+            Path(__file__).with_name("example.csv").read_bytes(),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="aegis-bolivia.csv"'},
+        )
+
     @router.post("/demo/{scenario}")
     async def simulate(request: Request, scenario: Scenario) -> StreamingResponse:
         demo: Demo = request.app.state.demo

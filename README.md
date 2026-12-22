@@ -10,7 +10,7 @@
 
 **A private pilot for banks, credit unions and payment processors in Bolivia and Latin America.** Aegis-Fraud combines LightGBM, behavioral rules and a time-ordered NetworkX graph. An analyst can trace a transfer across accounts, inspect the model's strongest risk signals and verify that a retry preserves the original decision.
 
-[Quickstart](#quickstart) · [Bank integration](#bank-integration-and-on-premise-deployment) · [Sample ROS](docs/ros-demo.pdf) · [Investigation console](#investigation-console) · [Architecture](#architecture) · [Model evaluation](#model-evaluation) · [Concurrent load test](#concurrent-load-test) · [API contract](#api-contract)
+[Quickstart](#quickstart) · [Bolivia and shadow mode](#bolivia-qr-intelligence-and-shadow-mode) · [ROI simulator](#financial-impact-simulator) · [Bank integration](#bank-integration-and-on-premise-deployment) · [Sample ROS](docs/ros-demo.pdf) · [Investigation console](#investigation-console) · [Architecture](#architecture) · [Model evaluation](#model-evaluation) · [Concurrent load test](#concurrent-load-test) · [API contract](#api-contract)
 
 ![Spanish-language Aegis-Fraud console showing four simulated victims, two mule accounts and a blocked cash-out](docs/dashboard.png)
 
@@ -30,14 +30,72 @@ The demo binds only to loopback. It uses temporary, isolated SQLite databases an
 
 Training creates `artifacts/model.json` and `artifacts/metrics.json`. Startup checks the feature schema. Retrain when upgrading from an earlier phase. Phase 4 adds three model inputs. Load trusted model artifacts only. On Windows, a slow workspace drive can be avoided for dependency installation by setting `$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:TEMP 'aegis-fraud-312'` in PowerShell before running uv.
 
+## Bolivia QR intelligence and shadow mode
+
+A bank can mirror payments before deciding whether to introduce a customer challenge. This pilot models the [interoperable QR context described by Banco Central de Bolivia](https://www.bcb.gob.bo/?q=node%2F232777). Amounts use integer BOB centavos. Event timestamps carry offsets and the rules use Bolivia time (UTC−4). Currency, calendar windows and bank-supplied limits are explicit inputs for local validation. These are pilot hypotheses. They imply no ASFI mandate, certified limits or official benefit payment schedule.
+
+| Signal | Evidence at decision time |
+| --- | --- |
+| `qr_baiting` | QR for 90–100% of the usual daily limit to an account under seven days old, at 22:00–05:59 or on a weekend. Send `daily_limit_minor` per account or configure `qr_daily_limit_bob` as a fallback. Without either limit the signal stays off. |
+| `threshold_probing` | Three consecutive attempts for the same sender and device within `probing_window_seconds` (default 600). Each amount at least doubles, the final amount reaches both eight times the first and Bs 500. Bs 50 → 200 → 1,800 qualifies. Unsettled attempts count. |
+| `payday_drain` | First payment to a recipient under seven days old with at least 65% ten-minute balance drain during a calendar window. Requires recipient age and available balance. |
+
+`bolivia.calendar` reports days 14–16, the final three days of the month, configured December `aguinaldo_days` (default 15–20) and bank-provided ISO `bonus_dates` (empty by default). Calendar membership alone never changes the action. A signal in `bolivia.signals` raises an otherwise allowed transaction to `challenge`. Existing blocks retain priority. The rules leave LightGBM probabilities and TreeSHAP explanations unchanged.
+
+Set **`AEGIS_MODE=shadow`** before startup with a dedicated ledger. Mirror events off the payment path. Keep the bank's own controls in charge of authorization. Every successful score returns `decision: "allow"` and records the counterfactual `recommendation` with its policy version. Each recommended challenge or block creates one internal alert in the same SQL transaction. Poll `GET /v1/shadow/alerts?after=0&limit=50` using the last sequence as the next cursor. A retry creates no additional alert. Submit only actual bank postings to `/v1/settle` without a step-up reference in shadow. The graph never assumes that an approval posted.
+
+The default is **`enforce`**. Startup rejects an unknown mode or a ledger bound to the other mode. See [mode isolation and rollout](docs/on-premise.md) before deploying a pilot.
+
+## Financial impact simulator
+
+Open **Impacto financiero** in [the console](http://127.0.0.1:8000/ui). The first visit runs a [20-row synthetic CSV](src/aegis_fraud/example.csv). Change effectiveness and costs or select a pseudonymous labeled extract and press **Calcular impacto**. The replay uses a fresh in-memory history and one snapshot of the active policy, even on an enforcing server. It writes no scores, settlements or alerts to the operational ledger.
+
+![Spanish financial simulator showing estimated protection, costs and customer friction](docs/shadow-replay.png)
+
+```sh
+curl --fail -H "X-API-Key: $AEGIS_API_KEY" -H 'Content-Type: text/csv' \
+  --data-binary @src/aegis_fraud/example.csv \
+  'http://127.0.0.1:8000/v1/simulate/roi?challenge_effectiveness=0.50&fixed_cost_bob=100'
+```
+
+Send raw UTF-8 CSV or an `application/json` array. Each row follows the score contract with two required labels, `is_fraud` and `settled` (booleans, CSV also accepts 0/1). IDs must be unique and event times nondecreasing. Equal timestamps follow file order. Each historical posting enters the graph immediately after its row is scored. Actual posting delays and the downstream effects of stopping a transfer are outside this simulation. Limits are 2 MiB, 5,000 rows and one active replay per process.
+
+| Output | Interpretation and default assumptions |
+| --- | --- |
+| `flagged_fraud_bob` | Fraudulent attempts recommended for intervention, including attempts that never settled |
+| `protected_bob` | Gross exposure on **settled** fraud recommended for blocking or verification. Each qualifying transfer counts once. |
+| `estimated_avoided_bob` | Block exposure × `block_effectiveness` (1) plus challenge exposure × `challenge_effectiveness` (0.50) |
+| `estimated_cost_bob` | `fixed_cost_bob` (100) + every challenge × `challenge_cost_bob` (0.50) + each false block × `false_block_cost_bob` (10) |
+| `net_savings_bob`, `roi_pct` | Avoided amount less cost, then 100 × net / cost. ROI is null when costs are zero. Monetary outputs are two-decimal strings. |
+| Customer friction | Distinct senders with a legitimate challenge or false block divided by distinct senders with legitimate payments. Groups can overlap. Transaction rates use all legitimate rows. Missing denominators yield null. |
+| `mean_response_ms` | Mean per-row time for tokenization, features, rules, inference, explanations and attempt tracking. Excludes parsing, posting, database and HTTP transport. |
+
+With the default model, policy and example, 12 payments were allowed, 4 challenged and 4 blocked in simulation. The 10 labeled frauds included **Bs 882** in recommended blocks and **Bs 4,620** in challenges on settled payments. Gross exposure was **Bs 5,502**, estimated avoided loss **Bs 3,192**, cost **Bs 102** and estimated net **Bs 3,090**. One of nine legitimate senders would face verification and none would face a block. This deliberately fraud-heavy example demonstrates arithmetic. Estimate incremental savings on representative bank data after accounting for existing controls, recoveries and linked transfers that could count the same funds more than once.
+
+### Adaptive stress tests
+
+Run `uv run python -m benchmarks.resilience` after training to regenerate [the synthetic stress report](docs/resilience.json). The report assumes every historical payment posted and separates explicit structuring matches from hybrid interventions.
+
+| Scenario | Attempts | Smurfing matches | Challenge or block |
+| --- | ---: | ---: | ---: |
+| Near the per-payment ceiling | 6 | 2 | 5 |
+| Just below the aggregate | 5 | 0 | 3 |
+| Crossing the aggregate | 6 | 1 | 4 |
+| Two-minute spacing | 8 | 4 | 6 |
+| Three-minute spacing | 8 | 0 | 6 |
+| Varied amounts | 6 | 0 | 0 |
+| Legitimate group collection | 5 | 1 | 4 |
+
+The hybrid engine intervened in five of six synthetic fraud campaigns. It missed the varied-amount campaign and flagged four legitimate group payments. These small diagnostic cases expose both missed fraud and friction. [Phase 6 chronological evaluation](docs/metrics-phase6.json) reproduces Phase 5 on 12,570 rows with **zero** matches for the new local signals. The fixture exercises all three signals separately. Validate lift and false positives on labeled local history before enabling enforcement.
+
 ## Bank integration and on-premise deployment
 
-The service returns a lowercase `decision` and keeps the original result for every idempotent retry. The bank owns money movement and customer authentication.
+In enforcement mode the service returns a lowercase `decision` and keeps the original result for every idempotent retry. The bank owns money movement and customer authentication.
 
 | Action | Default condition, evaluated in order | Integrator response |
 | --- | --- | --- |
 | `block` | Any blocking rule or score ≥ 0.45 | Reject the payment. Settlement is forbidden. |
-| `challenge` | Score ≥ 0.35 below the block threshold, or a known device, first payment to the destination and at least 80% balance drain | Hold for biometrics or OTP. Only the trusted verification service can confirm successful posting with a unique proof reference. |
+| `challenge` | Score ≥ 0.35 below the block threshold, or a known device, first payment to the destination and at least 80% balance drain, or a local review signal | Hold for biometrics or OTP. Only the trusted verification service can confirm successful posting with a unique proof reference. |
 | `allow` | Remaining attempts | Confirm posting through the settlement feed. |
 
 **Evaluation on the same 12,570 chronological test cases.** The Phase 4 model and block threshold remain fixed. The simulation assumes each challenge passes to preserve the original settlement history. [Phase 5 action counts](docs/metrics-phase5.json) measure intervention coverage. Fraud prevented depends on the bank's verification process.
@@ -68,6 +126,8 @@ The [multi-stage image](Dockerfile) runs as UID 10001. [Compose](docker-compose.
 
 | Endpoint | Required credential | Behavior |
 | --- | --- | --- |
+| `POST /v1/simulate/roi` | Service | Replay labeled CSV or JSON with a policy snapshot |
+| `GET /v1/shadow/alerts` | Service | Read tokenized alerts by sequence |
 | `POST /v1/score` | Service | Returns the decision, policy version, model score and applicable reasons |
 | `POST /v1/settle` | Service or dedicated verifier | Atomically records an approval or an attested challenge and updates both balances once |
 | `GET /v1/policy` | Service or admin | Reads the active revision |
@@ -94,7 +154,7 @@ The Spanish interface opens a synthetic multi-hop case. Choose a graph edge or a
 | Additional verification | A familiar phone, a first-time payee and high balance drain trigger a challenge below the score band |
 | Idempotent retry | Replay the selected ID and compare the persisted decision without posting funds twice |
 
-The sandbox uses the loaded model and its initial policy. Operational policy writes affect the separate /v1 ledger. It streams newline-delimited JSON from `POST /ui/demo/{scenario}` and confirms allowed payments in a separate, temporary SQLite ledger. The browser displays events in sequence. The individual scenarios build 12 profile payments before showing the target transfer. The console's timer includes scoring and persistence and excludes HTTP transport and settlement. Retry uses the most recent 512 displayed demo transactions per process. Restarting clears the demo ledger. Run one worker for the console.
+The investigation sandbox always demonstrates enforcement using the loaded model and its initial policy. Operational policy writes affect the separate /v1 ledger. It streams newline-delimited JSON from `POST /ui/demo/{scenario}` and confirms allowed payments in a separate, temporary SQLite ledger. The browser displays events in sequence. The individual scenarios build 12 profile payments before showing the target transfer. The console's timer includes scoring and persistence and excludes HTTP transport and settlement. Retry uses the most recent 512 displayed demo transactions per process. Restarting clears the demo ledger. Run one worker for the console.
 
 ## Architecture
 
@@ -110,9 +170,11 @@ flowchart LR
         L -->|No| F[Behavior and velocity features]
         F --> X[Batched LightGBM and selective TreeSHAP]
         M --> X
-        F --> P[Policy rules]
+        F --> P[Policy rules and Bolivia signals]
         X --> D[Allow, challenge or block]
-        D -->|Challenge| VFY[Bank step-up and posting confirmation]
+        D -->|Shadow| O[Allow and record recommendation]
+        O --> J
+        D -->|Enforced challenge| VFY[Bank step-up and posting confirmation]
         VFY --> C
         P --> D
         D --> J[(Tokenized SQL event journal)]
@@ -128,6 +190,10 @@ flowchart LR
         V --> F
     end
     U[GET /ui] --> Q[Scenario runner]
+    U --> ROI[POST /v1/simulate/roi]
+    ROI --> SIM[Isolated shadow replay]
+    M --> SIM
+    SIM --> K[BOB impact and customer friction]
     Q --> I[Same scoring engine with isolated demo ledger]
     M --> I
     I -->|NDJSON| U
@@ -135,7 +201,7 @@ flowchart LR
 
 ### Decision policy
 
-The engine blocks an attempt if a blocking rule matches or the LightGBM score reaches the active block threshold. A challenge cannot override a block. The score is uncalibrated. TreeSHAP contributions are reported in log-odds and describe model evidence. Rules are reported separately.
+The engine recommends blocking an attempt if a blocking rule matches or the LightGBM score reaches the active block threshold. A challenge cannot override a block. The score is uncalibrated. TreeSHAP contributions are reported in log-odds and describe model evidence. Rules are reported separately.
 
 | Rule | Default blocking condition |
 | --- | --- |
@@ -154,7 +220,7 @@ The last 30 settled outgoing transfers define amount, device and local-hour prof
 
 The graph includes both endpoint accounts and their weakly connected components in the ten minutes preceding the decision. The lower boundary is exclusive. The journal sequence excludes later settlements even when timestamps tie. Pending, blocked and unrelated transfers never appear as settled edges. This is evidence for analyst review. Regulatory filing, access authorization and retention controls remain with the operator.
 
-For an approved request, `/v1/score` returns an empty `top_model_factors` list. The export computes factors from the stored feature vector and archived LightGBM artifact, preserving the original score across restarts and model changes. Older decisions retain their recorded explanations. The browser downloads from `/ui/cases/{txid}/sar` using only the isolated demonstration database.
+For an `allow` recommendation, `/v1/score` returns an empty `top_model_factors` list. The export computes factors from the stored feature vector and archived LightGBM artifact, preserving the original score across restarts and model changes. Older decisions retain their recorded explanations. The browser downloads from `/ui/cases/{txid}/sar` using only the isolated demonstration database.
 
 ## Model evaluation
 
@@ -202,7 +268,7 @@ To reproduce the paired results, train the current model with the Quickstart com
 
 All four P99 values were below 25 ms in the historical Phase 4 run. At eight clients P99 fell 57.5% and throughput reached 2.35 times the [Phase 3 rate](docs/benchmark-phase3.json). The driver preserves the Phase 3 input stream. During separate instrumented eight-client pilots, P99 varied from 18.276 to 37.277 ms after the final SQL changes. Capacity planning requires repeated runs on the deployment hardware.
 
-Phase 4 indexes rolling medians, devices, local hours and time-ordered incoming and outgoing settlements in memory. One ledger worker groups up to 32 ready requests without a batching timer. Attempts update velocity in order, then LightGBM scores a matrix in one call. Only blocks need inline TreeSHAP. The responses wait for one durable group commit. Uvicorn uses the native httptools parser. SQLite retains FULL synchronization and checkpoints automatically at 4,096 WAL pages.
+Phase 4 indexes rolling medians, devices, local hours and time-ordered incoming and outgoing settlements in memory. One ledger worker groups up to 32 ready requests without a batching timer. Attempts update velocity in order, then LightGBM scores a matrix in one call. Phase 4 computed inline TreeSHAP for blocks. Current versions also explain challenges. The responses wait for one durable group commit. Uvicorn uses the native httptools parser. SQLite retains FULL synchronization and checkpoints automatically at 4,096 WAL pages.
 
 ```sh
 uv run python benchmarks/load_test.py --clients 1 2 4 8 --requests 1000 --warmup 100 --seed 2026
@@ -222,6 +288,8 @@ These Windows loopback measurements include HTTP and score persistence. They exc
   "sender": "user-7",
   "recipient": "shop-2",
   "amount_minor": 12550,
+  "currency": "BOB",
+  "daily_limit_minor": 200000,
   "channel": "qr",
   "device": "mobile-1",
   "timestamp": "2025-01-12T13:45:00-04:00",

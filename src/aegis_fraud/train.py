@@ -18,9 +18,10 @@ from sklearn.metrics import (
     recall_score,
 )
 
+from .bolivia import assess
 from .engine import DEFAULT_MODEL, Artifact
 from .features import Features, History
-from .schema import Policy
+from .schema import LocalRisk, Policy
 from .synthetic import START, Event, generate
 
 type Labels = NDArray[np.bool_]
@@ -42,6 +43,7 @@ def replay(
     threshold: float,
     audit: Counter[str] | None = None,
     observed: list[Features] | None = None,
+    local: list[LocalRisk] | None = None,
 ) -> tuple[Scores, Labels, list[str]]:
     """Only allowed transfers settle in the simulated evaluation stream."""
     scores = np.empty(len(events), dtype=np.float64)
@@ -49,6 +51,7 @@ def replay(
     scenarios: list[str] = []
     # Each collector and relay starts empty. Only actual settlements fund later legs.
     balances: Counter[str] = Counter()
+    policy = Policy.initial(threshold) if local is not None else None
     for event in events:
         tx = event.transfer
         if event.requires_credit:
@@ -66,6 +69,8 @@ def replay(
         i = len(scenarios)
         scenarios.append(event.scenario)
         row = history.read(tx)
+        if local is not None and policy is not None:
+            local.append(assess(tx, row, policy, history))
         if observed is not None:
             observed.append(row)
         scores[i] = np.asarray(model.predict(np.asarray([row]), num_threads=1))[0]
@@ -138,14 +143,17 @@ def train(output: Path, seed: int = 42, days: int = 40, daily: int = 1500) -> di
     _, validation, validation_scenarios = replay(model, history, events[a:b], threshold)
     audit: Counter[str] = Counter()
     observed: list[Features] = []
-    scores, blocked, scenarios = replay(model, history, events[b:], threshold, audit, observed)
+    local: list[LocalRisk] = []
+    scores, blocked, scenarios = replay(
+        model, history, events[b:], threshold, audit, observed, local
+    )
     test = np.asarray(scenarios) != "legitimate"
     policy = Policy.initial(threshold)
     # Shadow step-up decisions on the same approval history. Assume all challenges pass.
     challenged = np.asarray(
         [
-            not denied and bool(row.challenges(float(value), policy))
-            for row, value, denied in zip(observed, scores, blocked, strict=True)
+            not denied and bool(row.challenges(float(value), policy) or risk.signals)
+            for row, value, denied, risk in zip(observed, scores, blocked, local, strict=True)
         ],
         dtype=np.bool_,
     )
@@ -169,6 +177,7 @@ def train(output: Path, seed: int = 42, days: int = 40, daily: int = 1500) -> di
         "threshold": threshold,
         "policy": policy.model_dump(mode="json"),
         "actions": actions,
+        "local_signals": dict(Counter(signal.code for risk in local for signal in risk.signals)),
         "validation": summarize(np.asarray(validation_scenarios) != "legitimate", validation),
         "mule_settlement_audit": dict(audit),
         "test_scenarios": dict(Counter(scenarios)),

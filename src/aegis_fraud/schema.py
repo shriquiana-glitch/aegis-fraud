@@ -1,6 +1,6 @@
 """Contracts for an ordered stream of transfer attempts."""
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
@@ -8,6 +8,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 
 type Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 type Channel = Literal["bank", "qr"]
+type Action = Literal["allow", "challenge", "block"]
+type Mode = Literal["enforce", "shadow"]
 
 
 class Transfer(BaseModel):
@@ -18,6 +20,8 @@ class Transfer(BaseModel):
     recipient: Identifier
     device: Identifier
     amount_minor: int = Field(strict=True, gt=0, le=10**11, description="BOB centavos")
+    currency: Literal["BOB"] = "BOB"
+    daily_limit_minor: int | None = Field(default=None, strict=True, gt=0, le=10**14)
     channel: Channel
     timestamp: AwareDatetime
     recipient_created_at: AwareDatetime | None = None
@@ -72,6 +76,18 @@ class Factor(BaseModel):
 
 
 class Policy(BaseModel):
+    qr_daily_limit_bob: Decimal | None = Field(default=None, gt=0, le=10**12, decimal_places=2)
+    probing_window_seconds: int = Field(default=600, strict=True, ge=1, le=3600)
+    bonus_dates: tuple[date, ...] = Field(default=(), max_length=366)
+    aguinaldo_days: tuple[int, ...] = Field(default=(15, 16, 17, 18, 19, 20), max_length=31)
+
+    @field_validator("aguinaldo_days")
+    @classmethod
+    def december_days(cls, days: tuple[int, ...]) -> tuple[int, ...]:
+        if any(day < 1 or day > 31 for day in days):
+            raise ValueError("Invalid December day")
+        return days
+
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
     block_threshold: float = Field(strict=True, gt=0, le=1)
     challenge_threshold: float = Field(default=0.35, strict=True, ge=0, lt=1)
@@ -103,9 +119,25 @@ class PolicyUpdate(Policy):
     reason: Literal["calibration", "incident", "pilot", "review", "rollback"]
 
 
+class LocalRisk(BaseModel):
+    signals: list[Factor] = Field(default_factory=list)
+    calendar: list[str] = Field(default_factory=list)
+
+
 class Score(BaseModel):
     transaction_id: str
-    decision: Literal["allow", "challenge", "block"]
+    decision: Action
+    mode: Mode = "enforce"
+    recommendation: Action
+    bolivia: LocalRisk = Field(default_factory=LocalRisk)
+
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_recommendation(cls, data: object) -> object:
+        if isinstance(data, dict) and "recommendation" not in data:
+            return {**data, "recommendation": data.get("decision")}
+        return data
+
     challenge_reasons: list[Factor] = Field(default_factory=list)
     challenge_threshold: float | None = None
     policy_version: int = 1
@@ -114,6 +146,16 @@ class Score(BaseModel):
     model_version: str
     triggered_rules: list[Factor]
     top_model_factors: list[Factor]
+
+
+class ShadowAlert(BaseModel):
+    sequence: int
+    transaction_token: Identifier
+    timestamp: AwareDatetime
+    recommendation: Action
+    model_score: float
+    policy_version: int
+    signals: list[str]
 
 
 class CaseEdge(BaseModel):

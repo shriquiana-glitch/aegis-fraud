@@ -15,6 +15,9 @@ from .schema import CaseReport, Factor
 type Export = Literal["json", "html"]
 ACTIONS = {"allow": "Aprobar", "challenge": "Solicitar verificación adicional", "block": "Bloquear"}
 REASONS = {
+    "qr_baiting": "QR cerca del límite diario a cuenta nueva de noche o en fin de semana.",
+    "threshold_probing": "Montos crecientes desde la misma cuenta y dispositivo.",
+    "payday_drain": "Primer pago a cuenta reciente con vaciado alto en una fecha de pago.",
     "velocity": "Se alcanzó el límite de intentos en la ventana de velocidad.",
     "multi_hop": "Cadena rápida de tres saltos con montos comparables.",
     "rapid_forwarding": "Reenvío tras recibir fondos de al menos tres cuentas.",
@@ -128,7 +131,16 @@ def dossier(case: CaseReport | None, format: Export) -> Response:
         raise HTTPException(404, "Operación desconocida")
     tx, s, g = case.transaction, case.score, case.graph
     labels = {node: f"C{i:02d}" for i, node in enumerate(g.accounts, 1)}
-    reasons = [REASONS[r.code] for r in s.triggered_rules + s.challenge_reasons]
+    reasons = list(
+        dict.fromkeys(
+            REASONS[r.code] for r in s.triggered_rules + s.challenge_reasons + s.bolivia.signals
+        )
+    )
+    mode_note = (
+        "Modo sombra. Solo se registró la recomendación."
+        if s.mode == "shadow"
+        else "Evaluación activa."
+    )
     factors = [
         {"factor": explain(f, case), "aporte_log_odds": f.log_odds_contribution}
         for f in s.top_model_factors
@@ -166,6 +178,9 @@ def dossier(case: CaseReport | None, format: Export) -> Response:
                     "dispositivo": tx.device,
                 },
                 "decision": ACTIONS[s.decision],
+                "modo": s.mode,
+                "recomendacion": ACTIONS[s.recommendation],
+                "calendario": s.bolivia.calendar,
                 "puntaje": s.model_score,
                 "umbral_bloqueo": s.threshold,
                 "umbral_verificacion": s.challenge_threshold,
@@ -226,6 +241,8 @@ h2{{break-after:avoid}}}}@page{{size:A4;margin:14mm}}</style>
 <nav>Imprimir o guardar como PDF con Ctrl+P · <a href="?format=json">Descargar JSON</a></nav>
 <p>AEGIS-FRAUD / ROS · CONFIDENCIAL</p><h1>Dossier de Operación Sospechosa</h1>
 <p>{notice}</p><strong>{ACTIONS[s.decision]} · {bob(tx.amount_minor)}</strong>
+<p>{mode_note} Recomendación · {ACTIONS[s.recommendation]}.
+Calendario · {", ".join(s.bolivia.calendar) or "Sin coincidencias"}</p>
 <p>{escape(tx.transaction_id)} · {labels[tx.sender]} → {labels[tx.recipient]} ·
 {reviewed} · Bolivia UTC-4 · {channel}</p>
 <p>Puntaje {s.model_score:.2%} · Umbral de bloqueo {s.threshold:.2%} ·

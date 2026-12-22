@@ -19,7 +19,7 @@ services:
       retries: 15
   api:
     build: .
-    image: aegis-fraud:0.5.0
+    image: aegis-fraud:0.6.0
     restart: unless-stopped
     user: "10001:10001"
     read_only: true
@@ -38,6 +38,7 @@ services:
     secrets: [api_key, admin_key, step_up_key, hash_salt, pg_app]
     environment:
       AEGIS_DATABASE_URL: postgresql://aegis_app@db:5432/aegis
+      AEGIS_MODE: ${AEGIS_MODE:-enforce}
       AEGIS_PG_PASSWORD_FILE: /run/secrets/pg_app
       AEGIS_API_KEY_FILE: /run/secrets/api_key
       AEGIS_ADMIN_KEY_FILE: /run/secrets/admin_key

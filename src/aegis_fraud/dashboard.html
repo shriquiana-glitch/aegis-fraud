@@ -127,6 +127,43 @@ footer{display:flex;justify-content:space-between;gap:12px;margin-top:16px;color
 @media(max-width:950px){.workspace{grid-template-columns:1fr}.tabs{grid-template-columns:repeat(3,1fr)}.canvas{min-height:380px}.wrap{width:92%}.detail{padding:16px 20px}.title{margin:22px 0 16px}.panelhead{padding:12px 16px}.legend{justify-content:center}.legend .spacer{display:none}.tabs button{min-height:65px}}
 @media(max-width:630px){.tabs{grid-template-columns:1fr 1fr;gap:8px}.tabs button{padding:10px 8px}.tabs strong{font-size:12px}.tabs small{font-size:11px}.tabs button[aria-pressed=true]:after{display:none}.pic{width:24px;background:none}.pic .ico{width:19px}.panelhead h2{font-size:14px;gap:5px}.chip{font-size:11px;padding:4px 7px}.chip .ico,.hide-small,.divider{display:none}header .wrap{gap:14px;height:56px}.brand{font-size:18px}.brand>svg{width:26px}.state{font-size:11px}.canvas{min-height:320px}.legend{font-size:11px;gap:9px;padding:12px 8px}.title{flex-wrap:wrap}.tools{gap:3px}.tools button{width:27px;height:27px}.panelhead{padding:10px 12px;min-height:51px}footer{flex-wrap:wrap}#activity .small{display:none}.title h1{font-size:22px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+[hidden]{display:none!important}
+.views{display:flex;border-bottom:1px solid var(--line);gap:24px}
+.views button{font-weight:600;color:var(--muted);padding:16px 0 12px;border:0;border-bottom:2px solid transparent}
+.views [aria-pressed=true]{border-color:var(--mint);color:var(--mint)}
+#impact{padding-bottom:32px}
+#impact .title{flex-wrap:wrap}
+#impact .title p{margin-top:7px;color:var(--muted)}
+#impact .chip{color:var(--mint)}
+.simgrid{display:grid;grid-template-columns:minmax(290px,28%) 1fr;gap:20px;align-items:start}
+#impact .panel{padding:20px}
+#impact h2{margin-bottom:14px}
+#impact input{font:inherit;min-width:0;width:100%;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:9px}
+#impact input:focus{outline:1px solid var(--mint)}
+#impact input[type=file]{font-size:12px}
+#impact input::file-selector-button{border:0;background:var(--soft);border-radius:4px;padding:7px;color:var(--text);cursor:pointer}
+#impact a{color:var(--blue)}
+#impact .costs{border-top:1px solid var(--line);margin-top:20px;padding-top:18px;display:grid;gap:10px}
+#impact label{display:grid;grid-template-columns:1fr 88px;align-items:center;gap:6px;font-size:13px;color:#cad6e4}
+#impact label input{text-align:right}
+#impact button{border-radius:7px;padding:10px;font-weight:600}
+#compute{background:var(--mint);color:#061917;margin-top:18px;width:100%}
+#example{color:var(--blue);width:100%;margin:8px 0}
+#feedback{padding-top:10px;overflow-wrap:anywhere}
+.kpis,.details{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.details{margin:14px 0}
+.kpis strong{font-size:clamp(22px,2vw,32px);display:block;letter-spacing:-.7px;margin:5px 0}
+#netBenefit,#gross{color:var(--mint)}
+#impact .row{padding:8px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+#impact .row span{color:#bacbdb;font-size:13px}
+#replayBar{display:flex;height:10px;border-radius:4px;overflow:hidden;margin-bottom:15px;background:var(--line)}
+#replayBar i:nth-child(1){background:var(--mint)}
+#replayBar i:nth-child(2){background:var(--amber)}
+#replayBar i:nth-child(3){background:var(--red)}
+#localSignals{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+#impact .signal{background:var(--soft);padding:6px 10px;border-radius:6px;font-size:13px}
+@media(max-width:960px){.simgrid{grid-template-columns:1fr}#impact .costs{grid-template-columns:1fr 1fr}}
+@media(max-width:650px){.details,#impact .costs{grid-template-columns:1fr}#impact .panel{padding:14px}.kpis{gap:8px}.kpis strong{font-size:19px;overflow-wrap:anywhere}.kpis h3{font-size:10px;letter-spacing:.6px}.views{gap:18px}}
 </style>
 </head>
 <body>
@@ -158,6 +195,11 @@ footer{display:flex;justify-content:space-between;gap:12px;margin-top:16px;color
 <span class="divider"></span><a class="flex api" href="/docs" target="_blank" rel="noopener">API <svg class="ico"><use href="#link"/></svg></a>
 </div></header>
 <main class="wrap">
+<nav class="views" aria-label="Vistas de análisis">
+ <button id="viewCases" aria-pressed="true" aria-controls="investigation">Investigación</button>
+ <button id="viewImpact" aria-pressed="false" aria-controls="impact">Impacto financiero</button>
+</nav>
+<div id="investigation">
 <div class="title"><h1>Consola antifraude</h1><span class="chip"><svg class="ico"><use href="#lab"/></svg>Simulación · Datos sintéticos</span></div>
 <div id="tabs" class="tabs" role="group" aria-label="Simulaciones"></div>
 <div id="notice" hidden role="status"></div>
@@ -183,7 +225,61 @@ footer{display:flex;justify-content:space-between;gap:12px;margin-top:16px;color
 <div class="panelhead"><h2><svg class="ico"><use href="#list"/></svg>Registro de operaciones<span id="count" class="counter">0</span></h2><span class="small">Selecciona una fila para inspeccionar la decisión</span></div>
 <div class="scroll"><table><thead><tr><th>Hora simulada</th><th>Transacción</th><th>Origen → Destino</th><th>Monto</th><th>Score</th><th>Estado</th><th>Latencia</th></tr></thead><tbody id="rows"></tbody></table></div>
 </section>
-<footer><span id="model"></span><span>Montos en BOB · Hora local UTC−4 · v0.5.0</span></footer>
+<footer><span id="model"></span><span>Montos en BOB · Hora local UTC−4 · v0.6.0</span></footer>
+</div>
+<section id="impact" hidden aria-label="Simulador de Impacto Financiero / Shadow Replay">
+ <div class="title"><div><h1>Simulador de Impacto Financiero</h1><p>Compara el fraude potencialmente evitable con el costo de intervenir.</p></div>
+ <span class="chip"><i class="dot"></i> Shadow Replay · Sin liquidaciones</span></div>
+ <div class="simgrid">
+  <form class="panel" id="economics">
+   <h2>Histórico de operaciones</h2>
+   <input type="file" id="csv" accept=".csv,text/csv" aria-label="Seleccionar archivo CSV">
+   <button id="example" type="button">Usar ejemplo sintético</button>
+   <div class="small"><a href="/ui/example.csv" download>Descargar plantilla CSV ↓</a> · 2 MiB / 5.000 filas<br>Orden cronológico, centavos de BOB y etiquetas is_fraud y settled. Usa identificadores seudónimos.</div>
+   <div class="costs">
+    <h2>Supuestos del banco</h2>
+    <label>Eficacia del bloqueo (%)<input required type="number" name="block_effectiveness" value="100" min="0" max="100" step="0.01"></label>
+    <label>Eficacia de biometría u OTP (%)<input required type="number" name="challenge_effectiveness" value="50" min="0" max="100" step="0.01"></label>
+    <label>Por verificación (Bs)<input required type="number" name="challenge_cost_bob" value="0.50" min="0" max="1000000000" step="0.01"></label>
+    <label>Por falso bloqueo (Bs)<input required type="number" name="false_block_cost_bob" value="10" min="0" max="1000000000" step="0.01"></label>
+    <label>Costo fijo del lote (Bs)<input required type="number" name="fixed_cost_bob" value="100" min="0" max="1000000000" step="0.01"></label>
+   </div>
+   <button id="compute" type="submit">Calcular impacto</button>
+   <p class="small" id="feedback" role="status"></p>
+  </form>
+  <div>
+   <div id="pendingImpact" class="panel">Calculando estimaciones…</div>
+   <div id="figures" hidden>
+    <div class="kpis">
+     <div class="panel"><h3>Protección potencial</h3><strong id="gross"></strong><p class="small" id="split"></p></div>
+     <div class="panel"><h3>Ahorro neto estimado</h3><strong id="netBenefit"></strong><p class="small" id="breakdown"></p></div>
+     <div class="panel"><h3>Retorno estimado · ROI</h3><strong id="returnPct"></strong><p class="small">Ahorro neto sobre el costo del lote</p></div>
+     <div class="panel"><h3>Respuesta media del motor</h3><strong id="average"></strong><p class="small">Por operación, sin red ni persistencia</p></div>
+    </div>
+    <div class="details">
+     <div class="panel"><h2>Recomendaciones</h2>
+      <div id="replayBar" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="row"><span>Permitir</span><b id="nAllow"></b></div>
+      <div class="row"><span>Solicitar verificación</span><b id="nChallenge"></b></div>
+      <div class="row"><span>Bloquear</span><b id="nBlock"></b></div>
+      <p class="small" id="totals"></p>
+     </div>
+     <div class="panel"><h2>Fricción en pagos legítimos</h2>
+      <p class="small" id="base"></p>
+      <div class="row"><span>Clientes con biometría u OTP</span><b id="otp"></b></div>
+      <div class="row"><span>Clientes con falsos bloqueos</span><b id="fp"></b></div>
+      <div class="row"><span>Pagos con verificación</span><b id="attemptOtp"></b></div>
+      <div class="row"><span>Pagos con falso bloqueo</span><b id="attemptFp"></b></div>
+     </div>
+    </div>
+    <div class="panel"><div class="row" style="border:0;padding:0"><h2>Señales de riesgo · Bolivia</h2><span id="versions" class="small mono"></span></div>
+     <div id="localSignals"></div><p id="dates" class="small"></p>
+     <p class="small" style="margin-top:12px">La protección potencial suma fraudes liquidados con recomendación de bloqueo o verificación. El ahorro aplica las eficacias indicadas y descuenta los costos. Las cifras son estimaciones del lote.</p>
+    </div>
+   </div>
+  </div>
+ </div>
+</section>
 </main>
 <script>
 'use strict';
@@ -200,6 +296,9 @@ const scenarios=[
  ['retry','retry','Reintento idempotente','Repetir selección','Reintento Idempotente']
 ];
 const ruleText={
+ qr_baiting:['QR cerca del límite','Pago QR a cuenta nueva de noche o en fin de semana.'],
+ threshold_probing:['Sondeo de umbral','Tres intentos crecientes desde el mismo dispositivo.'],
+ payday_drain:['Vaciado en fecha de pago','Primer envío a cuenta reciente con salida elevada del saldo.'],
  medium_risk:['Riesgo intermedio','Verificar identidad con biometría u OTP antes de liquidar.'],
  smishing_drain:['Posible estafa','Dispositivo habitual, primer envío y vaciado alto del saldo. Solicitar biometría u OTP.'],
  velocity:['Alta velocidad','Cuatro o más intentos de salida en dos minutos.'],
@@ -422,6 +521,75 @@ $('minusBtn').onclick=()=>{zoom=Math.max(zoom-.25,1);if(zoom===1)dx=dy=0;diagram
 $('fitBtn').onclick=()=>{zoom=1;dx=dy=0;diagram();};
 window.addEventListener('resize',diagram);
 simulate('ring');
+;(()=>{
+ const form=$('economics'), file=$('csv'), figures=$('figures'), pending=$('pendingImpact');
+ const put=(id,value)=>{$(id).textContent=value};
+ const fmt=new Intl.NumberFormat('es-BO',{minimumFractionDigits:2,maximumFractionDigits:2});
+ const bob=n=>'Bs '+fmt.format(n), pct=n=>n==null?'Sin base':fmt.format(n)+' %';
+ let initialized=false;
+ function change(){
+   figures.hidden=true; pending.hidden=false;
+   put('pendingImpact','Calcula el impacto para actualizar los resultados.');
+   put('feedback',file.files.length?'Archivo seleccionado. Se enviará al servidor local al calcular.':'Ejemplo sintético seleccionado.');
+ }
+ function show(r){
+   const a=r.recommendations;
+   put('gross',bob(r.protected_bob));put('netBenefit',bob(r.net_savings_bob));
+   $('netBenefit').style.color=Number(r.net_savings_bob)<0?'var(--red)':'var(--mint)';
+   put('split',bob(r.blocked_bob)+' en bloqueos · '+bob(r.challenged_bob)+' en verificaciones');
+   put('breakdown',bob(r.estimated_avoided_bob)+' evitables − '+bob(r.estimated_cost_bob)+' de costo');
+   put('returnPct',r.roi_pct==null?'Sin costo':pct(r.roi_pct));put('average',fmt.format(r.mean_response_ms)+' ms');
+   [a.allow,a.challenge,a.block].forEach((count,i)=>{
+     $('replayBar').children[i].style.width=100*count/r.transactions+'%';
+     put(['nAllow','nChallenge','nBlock'][i],count+' · '+pct(count*100/r.transactions));
+   });
+   put('totals',r.transactions+' operaciones · '+r.fraud_transactions+' fraudes etiquetados');
+   put('base',r.legitimate_customers+' clientes únicos · '+r.legitimate_transactions+' pagos');
+   put('otp',pct(r.challenged_customer_pct));put('fp',pct(r.falsely_blocked_customer_pct));
+   put('attemptOtp',pct(r.legitimate_challenge_pct));put('attemptFp',pct(r.false_block_pct));
+   put('versions','Modelo '+r.model_version+' · Política v'+r.policy_version);
+   $('localSignals').replaceChildren();
+   for(const [key,label] of Object.entries({qr_baiting:'QR cerca del límite',threshold_probing:'Sondeo de umbral',payday_drain:'Vaciado en fecha de pago',smurfing:'Fraccionamiento'})){
+     const pill=document.createElement('span');pill.className='signal';pill.textContent=label+' · '+(r.signals[key]||0);$('localSignals').append(pill);
+   }
+   const dates=Object.entries({quincena:'Quincena',fin_de_mes:'Fin de mes',bono:'Bono',aguinaldo:'Aguinaldo'}).filter(([k])=>r.calendar[k]).map(([k,v])=>v+' ('+r.calendar[k]+')');
+   put('dates','Calendario UTC−4 · '+(dates.join(' · ')||'Sin coincidencias'));
+   pending.hidden=true; figures.hidden=false;
+ }
+ form.oninput=change;
+ form.onsubmit=async e=>{
+   e.preventDefault();
+   const source=file.files[0], params=new URLSearchParams();
+   for(const [k,v] of new FormData(form))params.set(k,k.endsWith('effectiveness')?(Number(v)/100).toFixed(4):v);
+   const lock=value=>Array.from(form.elements).forEach(el=>el.disabled=value);
+   change();lock(true); put('pendingImpact','Calculando estimaciones…');put('feedback','Procesando histórico…');
+   let error='No se pudo completar la simulación. Verifica tu conexión y acceso.';
+   try{
+     let body=source;
+     if(!body){
+       const demo=await fetch('/ui/example.csv');
+       if(!demo.ok)throw Error();
+       body=await demo.blob();
+     }
+     if(body.size>2097152){error='El archivo supera los 2 MiB.';throw Error()}
+     const res=await fetch('/v1/simulate/roi?'+params,{method:'POST',headers:{'Content-Type':'text/csv'},body});
+     if(!res.ok){
+       error=({422:'Revisa la plantilla, las etiquetas, los ID únicos, el orden de las fechas y los supuestos.',413:'El límite es de 5.000 filas y 2 MiB.',429:'Hay otra simulación en curso. Intenta de nuevo en unos segundos.'})[res.status]||error;
+       throw Error();
+     }
+     const r=await res.json();show(r);
+     put('feedback',(source?'Archivo cargado':'Ejemplo sintético')+' · '+r.transactions+' operaciones procesadas');
+   }catch{put('feedback',error);put('pendingImpact','No hay resultados para este lote.')}
+   finally{lock(false)}
+ };
+ $('example').onclick=()=>{file.value='';change();form.requestSubmit()};
+ function switchView(replay){
+   $('investigation').hidden=replay;$('impact').hidden=!replay;
+   $('viewImpact').setAttribute('aria-pressed',String(replay));$('viewCases').setAttribute('aria-pressed',String(!replay));
+   if(replay&&!initialized){initialized=true;form.requestSubmit()}
+ }
+ $('viewCases').onclick=()=>switchView(false);$('viewImpact').onclick=()=>switchView(true);
+})();
 </script>
 </body>
 </html>

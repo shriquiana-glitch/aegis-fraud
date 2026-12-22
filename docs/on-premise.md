@@ -6,7 +6,7 @@ Deploy one isolated ledger and set of secrets per institution. The service expec
 
 | Credential | Allowed use |
 | --- | --- |
-| `AEGIS_API_KEY` | Score, settle ordinary approvals, read policy, investigate and access the synthetic console |
+| `AEGIS_API_KEY` | Score, settle ordinary approvals, read policy, investigate, run isolated replays, read shadow alerts and access the console |
 | `AEGIS_ADMIN_KEY` | Read or replace policy only. Bind the operator alias with `AEGIS_ADMIN_USER` (default `risk_admin`) |
 | `AEGIS_STEP_UP_KEY` | Confirm challenged transfers with a unique bank-issued reference only |
 | `AEGIS_HASH_SALT` | Stable secret key for domain-separated HMAC-SHA256 tokens. Keep it independent of all service keys |
@@ -85,3 +85,13 @@ Account, device, transaction, operator and proof references are HMAC-tokenized b
 Export the Spanish dossier as JSON or printable HTML. The graph covers the ten minutes before the original decision. More than 60 accounts switches the drawing to a complete edge register. Keep exported files in an authorized case system, enforce retention and record access. The [Bolivian UIF](https://www.uif.gob.bo/index.php/otras-preguntas-frecuentes/) describes the institution's responsibility for the ROS. The generated document supports internal review only. The service neither classifies a case as legally reportable nor submits a filing. Validate current sector-specific reporting rules, procedures and forms with local compliance staff before use.
 
 Before a live pilot, require customer-approved data handling, a controlled shadow evaluation, an independent security review, measured step-up pass and abandonment rates, disaster recovery exercises and an agreed incident and model rollback plan.
+
+## Shadow rollout for Bolivia
+
+For a new pilot, export `AEGIS_MODE=shadow` before starting Compose. Use a separate Compose project and PostgreSQL volume for each mode. Keep this setting consistent on every restart and replica. The default shadow SQLite path is `artifacts/shadow.sqlite3`. Explicit database paths and URLs must point to a dedicated ledger. A mode mismatch fails startup. Preserve the original ledger and HMAC key for investigations.
+
+1. Mirror the trusted, ordered score and posting feed asynchronously. Keep the existing bank authorization and step-up controls active. A successful shadow score always allows. Handle HTTP errors and retries outside the customer path.
+2. Supply customary QR limits per account in centavos. Use the existing versioned policy update to set a fallback in BOB and the bank's December and bonus payment calendar. Review the entire replacement policy first.
+3. Poll `GET /v1/shadow/alerts?after=0&limit=50`. Store the last processed sequence as a checkpoint. Sequences may have gaps. The maximum page size is 200. Use the transaction token for correlation inside a trusted environment. Never expose the HMAC secret to the browser.
+4. For labeled extracts use the [financial simulator](../README.md#financial-impact-simulator). Authorize file upload separately at the gateway, reject unexpected origins and disable request body logging and caching. Use pseudonymous identifiers and a representative observation period. Check rates by channel, institution, customer segment and calendar window.
+5. Before enforcement, review missed cases, false interventions, assumptions and local obligations with the bank. Provision an independent enforcement ledger, validate its history and policy, then switch routing under change control. Shadow approvals cannot be promoted into enforcement decisions by changing a flag.

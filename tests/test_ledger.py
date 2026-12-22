@@ -31,6 +31,33 @@ def confirm(tx: Transfer) -> Settlement:
     return Settlement(transaction_id=tx.transaction_id, settled_at=tx.timestamp)
 
 
+def test_shadow_alert_atomicity_and_mode_isolation(model_path: Path, tmp_path: Path) -> None:
+    path = tmp_path / "observer.db"
+    artifact = Artifact.load(model_path)
+    ledger = Ledger(path, Engine(artifact, "shadow"), TOKENS)
+    tx = transfer("probe", "alice", "bob", 0)
+    try:
+        ledger.engine.policy = ledger.engine.policy.model_copy(update={"challenge_threshold": 0})
+        # Persist this test fixture so replay after rollback reloads the same policy.
+        ledger.db.execute(
+            "UPDATE policy_audit SET policy=?", (ledger.engine.policy.model_dump_json(),)
+        )
+        ledger.db.execute("""
+            CREATE TRIGGER fail_score BEFORE INSERT ON events
+            BEGIN SELECT RAISE(ABORT,'score failed'); END
+        """)
+        with pytest.raises(sqlite3.IntegrityError):
+            ledger.score(tx)
+        assert ledger.alerts(0, 100) == []
+        ledger.db.execute("DROP TRIGGER fail_score")
+        assert ledger.score(tx).recommendation == "challenge"
+        assert len(ledger.alerts(0, 100)) == 1
+    finally:
+        ledger.db.close()
+    with pytest.raises(RuntimeError, match="AEGIS_MODE"):
+        Ledger(path, Engine(artifact), TOKENS)
+
+
 def test_rollback_and_restart_with_new_model(model_path: Path, tmp_path: Path) -> None:
     path = tmp_path / "ledger.sqlite3"
     artifact = Artifact.load(model_path)

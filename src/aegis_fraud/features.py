@@ -176,11 +176,15 @@ class History:
         self.hours: dict[str, set[int]] = {}
         self.graph = SettlementGraph()
         self.last: datetime | None = None
+        self.device_attempts: dict[tuple[str, str], deque[tuple[datetime, int]]] = defaultdict(
+            lambda: deque(maxlen=2)
+        )
 
     def fork(self) -> "History":
         """Clone mutable buffers while sharing immutable transfer objects."""
         snapshot = History()
         snapshot.last = self.last
+        snapshot.device_attempts.update({k: v.copy() for k, v in self.device_attempts.items()})
         snapshot.graph = deepcopy(self.graph)
         snapshot.paid = self.paid.copy()
         snapshot.medians = self.medians.copy()
@@ -243,6 +247,7 @@ class History:
 
     def attempt(self, tx: Transfer) -> None:
         self.check_time(tx.timestamp)
+        self.device_attempts[tx.sender, tx.device].append((tx.timestamp, tx.amount_minor))
         self.last = tx.timestamp
         self.attempts[tx.sender].append(tx.timestamp)
         self.targets[tx.recipient].append((tx.timestamp, tx.sender))

@@ -1,5 +1,6 @@
 """Run with uv run uvicorn aegis_fraud.api:app."""
 
+import asyncio
 import gc
 import os
 import sqlite3
@@ -7,8 +8,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
@@ -19,32 +21,57 @@ from .demo import Demo, dashboard
 from .engine import DEFAULT_MODEL, Artifact, Engine
 from .features import OutOfOrder
 from .postgres import PostgresLedger
+from .roi import Assumptions, Impact, Simulator, read_batch
 from .ros import Export, dossier
-from .schema import CaseReport, Identifier, PolicyUpdate, PolicyVersion, Score, Settlement, Transfer
+from .schema import (
+    CaseReport,
+    Identifier,
+    Mode,
+    PolicyUpdate,
+    PolicyVersion,
+    Score,
+    Settlement,
+    ShadowAlert,
+    Transfer,
+)
 from .security import Access, Guard, secret
 from .store import AsyncLedger, Conflict, Store, UnknownTransfer
+
+
+def deployment_mode() -> Mode:
+    value = os.getenv("AEGIS_MODE", "enforce")
+    if value == "shadow":
+        return "shadow"
+    if value == "enforce":
+        return "enforce"
+    raise ValueError("AEGIS_MODE must be enforce or shadow")
 
 
 def create_app(
     model_path: Path = DEFAULT_MODEL, db_path: Path | None = None, *, access: Access | None = None
 ) -> FastAPI:
     store: Store
+    simulator: Simulator
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        nonlocal store
+        nonlocal store, simulator
         config = access or Access.load()
         application.state.access = config
+        mode = deployment_mode()
         dsn = secret("AEGIS_DATABASE_URL") if db_path is None else ""
         if dsn and config.demo:
             raise RuntimeError("Demo mode requires local SQLite")
         default = "artifacts/demo-v5.sqlite3" if config.demo else "artifacts/aegis-v5.sqlite3"
+        if mode == "shadow":
+            default = "artifacts/shadow-demo.sqlite3" if config.demo else "artifacts/shadow.sqlite3"
         path = db_path or Path(os.environ.get("AEGIS_DB", default))
         artifact = Artifact.load(model_path)
+        simulator = Simulator(artifact)
         store = (
-            await PostgresLedger.open(dsn, Engine(artifact), config.tokens)
+            await PostgresLedger.open(dsn, Engine(artifact, mode), config.tokens)
             if dsn
-            else await AsyncLedger.open(path, Engine(artifact), config.tokens)
+            else await AsyncLedger.open(path, Engine(artifact, mode), config.tokens)
         )
         try:
             with TemporaryDirectory(prefix="aegis-demo-") as folder:
@@ -61,7 +88,7 @@ def create_app(
         finally:
             await store.close()
 
-    app = FastAPI(title="Aegis-Fraud", version="0.5.0", lifespan=lifespan)
+    app = FastAPI(title="Aegis-Fraud", version="0.6.0", lifespan=lifespan)
     app.add_middleware(Guard)
     auth = Depends(APIKeyHeader(name="X-API-Key", auto_error=False))
     app.include_router(dashboard())
@@ -84,6 +111,38 @@ def create_app(
     @app.get("/v1/policy", dependencies=[auth])
     async def read_policy() -> PolicyVersion:
         return await store.policy()
+
+    @app.post(
+        "/v1/simulate/roi",
+        dependencies=[auth],
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "text/csv": {"schema": {"type": "string"}},
+                    "application/json": {"schema": {"type": "array", "items": {"type": "object"}}},
+                },
+            }
+        },
+    )
+    async def simulate_roi(
+        request: Request, response: Response, assumptions: Annotated[Assumptions, Query()]
+    ) -> Impact:
+        """Replay a chronological labeled CSV or JSON array against an isolated history."""
+        mime, payload = await read_batch(request)
+        policy = await store.policy()
+        response.headers["Cache-Control"] = "no-store"
+        return await asyncio.to_thread(simulator.run, mime, payload, policy, assumptions)
+
+    @app.get("/v1/shadow/alerts", dependencies=[auth])
+    async def alerts(
+        response: Response,
+        after: int = Query(0, ge=0, le=2**63 - 1),
+        limit: int = Query(50, ge=1, le=200),
+    ) -> list[ShadowAlert]:
+        """Read committed alerts after a journal sequence. References are HMAC tokens."""
+        response.headers["Cache-Control"] = "no-store"
+        return await store.alerts(after, limit)
 
     @app.put("/v1/policy", dependencies=[auth])
     async def write_policy(change: PolicyUpdate, request: Request) -> PolicyVersion:

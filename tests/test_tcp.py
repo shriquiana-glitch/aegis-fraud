@@ -63,6 +63,131 @@ def live(model_path: Path, path: Path | None) -> Iterator[httpx.Client]:
 AT = "2025-01-01T10:00:00-04:00"
 
 
+def configure_pilot(client: httpx.Client, **changes: object) -> None:
+    settings = client.get("/v1/policy").raise_for_status().json()
+    settings["expected_version"] = settings.pop("version")
+    settings.update(
+        user="risk_admin",
+        reason="pilot",
+        block_threshold=1.0,
+        challenge_threshold=0.0,
+        velocity_limit=2,
+    )
+    settings.update(changes)
+    client.put("/v1/policy", headers={"X-API-Key": ADMIN}, json=settings).raise_for_status()
+
+
+@pytest.mark.tcp
+def test_shadow_observer(model_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "observer.db"
+    monkeypatch.setenv("AEGIS_MODE", "shadow")
+    route = "/v1/shadow/alerts"
+    a, b, c = [
+        {**payload(f"shadowPrivate{i}", "privatePayer", "collector"), "amount_minor": amount}
+        for i, amount in enumerate((5000, 20000, 180000))
+    ]
+    with live(model_path, path) as client:
+        configure_pilot(client)
+        first = client.post("/v1/score", json=a).raise_for_status().json()
+        assert first["decision"] == "allow" and first["recommendation"] == "challenge"
+        assert first["mode"] == "shadow"
+        assert client.post("/v1/score", json=b).json()["recommendation"] == "block"
+    with live(model_path, path) as client:
+
+        def retry(_: int) -> Score:
+            return Score.model_validate(client.post("/v1/score", json=c).raise_for_status().json())
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            results = list(workers.map(retry, range(8)))
+        assert all(result == results[0] for result in results)
+        last = results[0]
+        assert last.decision == "allow" and last.recommendation == "block"
+        assert last.bolivia.signals[0].code == "threshold_probing"
+        assert client.get(route, headers={"X-API-Key": "bad"}).status_code == 401
+        alerts = client.get(route).raise_for_status()
+        assert "shadowPrivate" not in alerts.text and "privatePayer" not in alerts.text
+        rows = alerts.json()
+        assert len(rows) == 3
+        assert rows[-1]["transaction_token"] == TOKENS.digest("transaction", "shadowPrivate2")
+        assert "threshold_probing" in rows[-1]["signals"]
+        assert client.get(route + "?after=1&limit=1").json() == rows[1:2]
+        assert client.get(route + "?after=3").json() == []
+        ros = client.get("/v1/cases/shadowPrivate2/ros").raise_for_status().json()
+        assert ros["recomendacion"] == "Bloquear" and ros["modo"] == "shadow"
+        assert not ros["grafo"]["liquidaciones"]
+        for _ in range(2):
+            client.post("/v1/settle", json=confirmation("shadowPrivate2")).raise_for_status()
+        assert client.get(route).json() == rows
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT count(*) FROM events").fetchone() == (4,)
+    db.close()
+
+
+@pytest.mark.tcp
+def test_roi_replay(model_path: Path, tmp_path: Path) -> None:
+    route = "/v1/simulate/roi"
+    path = tmp_path / "simulate.db"
+    rows = [
+        {
+            **payload(str(i), "legit" if i < 2 else "fraudulent", "merchant"),
+            "is_fraud": i >= 2,
+            "settled": i != 4,
+        }
+        for i in range(5)
+    ]
+    with live(model_path, path) as client:
+        assert "Shadow Replay" in client.get("/ui").text
+        csv = client.get("/ui/example.csv").raise_for_status().content
+        headers = {"Content-Type": "text/csv; charset=utf-8"}
+        sample = client.post(route, content=csv, headers=headers).raise_for_status().json()
+        assert sample["transactions"] == 20 and sample["calendar"]["aguinaldo"] == 20
+        assert sample["signals"]["qr_baiting"] == 2
+        assert sample["signals"]["threshold_probing"] == 1
+        assert sample["signals"]["payday_drain"] == 2
+        configure_pilot(client)
+        result = client.post(route, json=rows).raise_for_status().json()
+        assert result["mode"] == "shadow" and result["policy_version"] == 2
+        assert result["recommendations"] == {"allow": 0, "challenge": 2, "block": 3}
+        assert result["challenged_customer_pct"] == result["falsely_blocked_customer_pct"] == 100
+        assert result["legitimate_challenge_pct"] == result["false_block_pct"] == 50
+        assert result["flagged_fraud_bob"] == "45.00"
+        assert result["protected_bob"] == "30.00"
+        assert result["estimated_avoided_bob"] == "22.50"
+        assert result["estimated_cost_bob"] == "111.00"
+        assert result["net_savings_bob"] == "-88.50" and result["roi_pct"] == "-79.73"
+        assert result["mean_response_ms"] > 0
+        free = (
+            client.post(
+                route + "?fixed_cost_bob=0&challenge_cost_bob=0&challenge_effectiveness=0.7",
+                json=rows[2:3],
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert free["roi_pct"] is None and free["false_block_pct"] is None
+        assert free["net_savings_bob"] == "10.50"
+        assert client.get("/v1/cases/0/sar").status_code == 404
+        assert client.get("/v1/shadow/alerts").json() == []
+        assert client.post(route, json=rows, headers={"X-API-Key": "bad"}).status_code == 401
+        assert client.post(route + "?challenge_effectiveness=2", json=rows).status_code == 422
+        late = {**rows[1], "timestamp": "2024-01-01T00:00:00Z"}
+        for bad in [
+            [],
+            [rows[0], rows[0]],
+            [rows[0], late],
+            [payload("bad", "a", "b")],
+            [{**rows[0], "currency": "USD"}],
+        ]:
+            assert client.post(route, json=bad).status_code == 422
+        assert client.post(route, content=b"test").status_code == 415
+        assert client.post(route, json=[{}] * 5001).status_code == 413
+        assert client.post(route, headers=headers, content=b"bad,header").status_code == 422
+        assert client.post(route, headers=headers, content=b"x" * 2097153).status_code == 413
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT COUNT(*) FROM events").fetchone() == (0,)
+    db.close()
+
+
 def payload(txid: str, sender: str, recipient: str) -> dict[str, object]:
     return dict(
         transaction_id=txid,
@@ -77,6 +202,40 @@ def payload(txid: str, sender: str, recipient: str) -> dict[str, object]:
 
 def confirmation(txid: str) -> dict[str, str]:
     return {"transaction_id": txid, "settled_at": AT}
+
+
+@pytest.mark.tcp
+def test_local_policy_changes_require_step_up(model_path: Path, tmp_path: Path) -> None:
+    with live(model_path, tmp_path / "local.db") as client:
+        configure_pilot(
+            client,
+            challenge_threshold=0.9999,
+            qr_daily_limit_bob="1000",
+            bonus_dates=["2026-01-18"],
+        )
+        tx = {
+            **payload("weekend", "member", "recipient"),
+            "amount_minor": 90000,
+            "timestamp": "2026-01-18T13:00:00-04:00",
+            "recipient_created_at": "2026-01-17T13:00:00-04:00",
+        }
+        result = Score.model_validate(client.post("/v1/score", json=tx).raise_for_status().json())
+        assert result.mode == "enforce" and result.decision == result.recommendation == "challenge"
+        assert result.bolivia.calendar == ["bono"]
+        assert [x.code for x in result.challenge_reasons] == ["qr_baiting"]
+        assert (
+            client.post(
+                "/v1/settle", json={"transaction_id": "weekend", "settled_at": tx["timestamp"]}
+            ).status_code
+            == 409
+        )
+        override = {
+            **tx,
+            "sender": "another",
+            "transaction_id": "override",
+            "daily_limit_minor": 200000,
+        }
+        assert client.post("/v1/score", json=override).json()["decision"] == "allow"
 
 
 @pytest.mark.tcp
