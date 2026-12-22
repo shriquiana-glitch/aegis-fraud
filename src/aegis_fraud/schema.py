@@ -10,6 +10,9 @@ type Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 type Channel = Literal["bank", "qr"]
 type Action = Literal["allow", "challenge", "block"]
 type Mode = Literal["enforce", "shadow"]
+type Department = Literal[
+    "Beni", "Chuquisaca", "Cochabamba", "La Paz", "Oruro", "Pando", "Potosí", "Santa Cruz", "Tarija"
+]
 
 
 class Transfer(BaseModel):
@@ -21,6 +24,10 @@ class Transfer(BaseModel):
     device: Identifier
     amount_minor: int = Field(strict=True, gt=0, le=10**11, description="BOB centavos")
     currency: Literal["BOB"] = "BOB"
+    is_new_ip_country: bool | None = Field(default=None, strict=True)
+    accessibility_overlay_active: bool | None = Field(default=None, strict=True)
+    qr_payload_mismatch: bool | None = Field(default=None, strict=True)
+    department: Department | None = None
     daily_limit_minor: int | None = Field(default=None, strict=True, gt=0, le=10**14)
     channel: Channel
     timestamp: AwareDatetime
@@ -174,6 +181,9 @@ class CaseGraph(BaseModel):
 
 
 class CaseReport(BaseModel):
+    chain_verified: bool
+    prev_hash: str
+    record_hash: str
     feature_values: dict[str, float] = Field(default_factory=dict)
     policy: PolicyVersion | None = None
     schema_version: Literal["1.0"] = "1.0"

@@ -15,6 +15,9 @@ from .schema import CaseReport, Factor
 type Export = Literal["json", "html"]
 ACTIONS = {"allow": "Aprobar", "challenge": "Solicitar verificación adicional", "block": "Bloquear"}
 REASONS = {
+    "accessibility_overlay_active": "El banco detectó una superposición sospechosa en el pago.",
+    "qr_payload_mismatch": "Los datos del QR difieren de la orden verificada. Posible quishing.",
+    "is_new_ip_country": "La sesión proviene de un país de IP nuevo para el cliente.",
     "qr_baiting": "QR cerca del límite diario a cuenta nueva de noche o en fin de semana.",
     "threshold_probing": "Montos crecientes desde la misma cuenta y dispositivo.",
     "payday_drain": "Primer pago a cuenta reciente con vaciado alto en una fecha de pago.",
@@ -126,6 +129,24 @@ def diagram(case: CaseReport, labels: dict[str, str]) -> str:
     return "".join(svg) + "</svg>"
 
 
+TITLE = "Clasificación Regulatoria Preliminar (Uso Interno Oficial de Cumplimiento)"
+SUGGESTION = "Art. 185 Bis CP - Estafas y otras defraudaciones / Fraude Digital"
+LEGAL_NOTE = (
+    "Hipótesis de trabajo. El art. 185 bis del Código Penal se refiere a la legitimación "
+    "de ganancias ilícitas. La posible estafa debe evaluarse por separado (art. 335). "
+    "La alerta técnica no acredita un delito ni determina la obligación de reportar."
+)
+NOTICE = (
+    "Uso interno y confidencial. Este reporte constituye un insumo técnico interno sujeto "
+    "a validación del Oficial de Cumplimiento (Funcionario Responsable) para su eventual "
+    "remisión confidencial a la UIF mediante el canal autorizado. No se ha remitido a la UIF."
+)
+
+
+def flag(value: bool | None) -> str:
+    return "Sin dato" if value is None else ("Sí" if value else "No")
+
+
 def dossier(case: CaseReport | None, format: Export) -> Response:
     if not case:
         raise HTTPException(404, "Operación desconocida")
@@ -155,7 +176,22 @@ def dossier(case: CaseReport | None, format: Export) -> Response:
         }
         for e in g.settlements
     ]
-    notice = "Uso interno. Requiere revisión de cumplimiento. No se ha remitido a la UIF."
+    scope = "Nacional (Bolivia), por confirmar" if tx.department else "Por determinar"
+    classification = {
+        "titulo": TITLE,
+        "delito_precedente_sugerido": SUGGESTION,
+        "nota_juridica": LEGAL_NOTE,
+        "alcance_geografico": scope,
+        "departamento": tx.department,
+        "integridad": {
+            "algoritmo": "SHA-256",
+            "verificada": case.chain_verified,
+            "secuencia": case.score_sequence,
+            "prev_hash": case.prev_hash,
+            "record_hash": case.record_hash,
+        },
+        "aviso_cumplimiento": NOTICE,
+    }
     headers = {
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
@@ -167,7 +203,13 @@ def dossier(case: CaseReport | None, format: Export) -> Response:
         return JSONResponse(
             {
                 "version": "1.0",
-                "aviso": notice,
+                "aviso": NOTICE,
+                "clasificacion_regulatoria_preliminar": classification,
+                "telemetria": {
+                    "is_new_ip_country": tx.is_new_ip_country,
+                    "accessibility_overlay_active": tx.accessibility_overlay_active,
+                    "qr_payload_mismatch": tx.qr_payload_mismatch,
+                },
                 "operacion": {
                     "id": tx.transaction_id,
                     "hora_bolivia": local(tx.timestamp),
@@ -235,12 +277,13 @@ def dossier(case: CaseReport | None, format: Export) -> Response:
 h1,h2{{line-height:1.2}}h2{{font-size:18px;border-top:1px solid #cad6de;padding-top:1em}}
 strong,a{{color:#126d64}}code{{overflow-wrap:anywhere}}table,svg{{width:100%}}
 td,th{{text-align:left;padding:6px;border-bottom:1px solid #cad6de}}svg{{max-height:360px}}
-@media print{{nav{{display:none}}body{{font-size:10pt}}svg,tr,li{{break-inside:avoid}}
+@media print{{nav{{display:none}}body{{font-size:9pt;margin:0;padding:0}}p{{margin:6pt 0}}
+svg,tr,li{{break-inside:avoid}}
 section{{break-before:page}}
 h2{{break-after:avoid}}}}@page{{size:A4;margin:14mm}}</style>
 <nav>Imprimir o guardar como PDF con Ctrl+P · <a href="?format=json">Descargar JSON</a></nav>
 <p>AEGIS-FRAUD / ROS · CONFIDENCIAL</p><h1>Dossier de Operación Sospechosa</h1>
-<p>{notice}</p><strong>{ACTIONS[s.decision]} · {bob(tx.amount_minor)}</strong>
+<p>{NOTICE}</p><strong>{ACTIONS[s.decision]} · {bob(tx.amount_minor)}</strong>
 <p>{mode_note} Recomendación · {ACTIONS[s.recommendation]}.
 Calendario · {", ".join(s.bolivia.calendar) or "Sin coincidencias"}</p>
 <p>{escape(tx.transaction_id)} · {labels[tx.sender]} → {labels[tx.recipient]} ·
@@ -254,6 +297,17 @@ Modelo {escape(s.model_version)} · Política {s.policy_version} · Registro {ca
 {diagram(case, labels)}
 <table><tr><th>Flujo</th><th>Monto</th><th>Liquidación UTC-4</th></tr>{rows}</table>
 <section><p>AEGIS-FRAUD / ROS · {escape(tx.transaction_id)} · CONFIDENCIAL</p>
+<h2>{TITLE}</h2>
+<p><b>Delito precedente sugerido · </b>{SUGGESTION}</p>
+<p>{LEGAL_NOTE}</p>
+<p><b>Alcance geográfico · </b>{scope} · <b>Departamento · </b>{tx.department or "Sin dato"}</p>
+<p>País de IP nuevo · {flag(tx.is_new_ip_country)} ·
+Superposición sospechosa · {flag(tx.accessibility_overlay_active)} ·
+Discrepancia de QR · {flag(tx.qr_payload_mismatch)}</p>
+<p><b>Cadena SHA-256 verificada al emitir el expediente</b> · Evento {case.score_sequence}</p>
+<p>record_hash<br><code>{escape(case.record_hash)}</code><br>
+prev_hash<br><code>{escape(case.prev_hash)}</code></p>
+<p>{NOTICE}</p>
 <h2>Política aplicada · Versión {s.policy_version}</h2>{controls}
 <h2>Cuentas seudonimizadas</h2>{accounts}
 <h2>Dispositivo de origen</h2><code>{escape(tx.device)}</code>

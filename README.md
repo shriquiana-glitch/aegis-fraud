@@ -30,6 +30,44 @@ The demo binds only to loopback. It uses temporary, isolated SQLite databases an
 
 Use a fresh environment or stop an older demo before upgrading its installed executable. Training creates `artifacts/model.json` and `artifacts/metrics.json`. Startup checks the feature schema. Retrain when upgrading from an earlier phase. Phase 4 adds three model inputs. Load trusted model artifacts only. On Windows, a slow workspace drive can be avoided for dependency installation by setting `$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:TEMP 'aegis-fraud-312'` in PowerShell before running uv.
 
+## Mobile payment integrity and audit evidence
+
+Phase 8 accepts four optional fields on `POST /v1/score`, the signed feed and replay. Older clients can omit all four. Omitted or null flags mean unknown. Send JSON booleans from a trusted bank service. Establish the authenticity of device signals and payment instructions upstream. Aegis does not inspect an APK, scan a QR image or collect raw IP addresses.
+
+| Field | Interpretation when present | Effect |
+| --- | --- | --- |
+| `accessibility_overlay_active` | Bank telemetry detected a suspicious overlay during authorization. Accessibility settings alone do not qualify. | Block when true |
+| `qr_payload_mismatch` | The scanned QR data disagrees with independently verified payment details | Block when true |
+| `is_new_ip_country` | The bank detected a new country of connection | Challenge when true unless a block takes priority |
+| `department` | Beni, Chuquisaca, Cochabamba, La Paz, Oruro, Pando, Potosí, Santa Cruz or Tarija | Investigation context only |
+
+These rules leave the LightGBM probability unchanged. Shadow mode preserves the recommendation and records an alert while returning `allow`. Keep telemetry identical on retries. To test a suspected QR substitution, submit a new transfer in a disposable pilot.
+
+```sh
+curl -fsS -H "X-API-Key: $AEGIS_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"transaction_id":"qr-008","sender":"A8","recipient":"B8","device":"D8","amount_minor":1500,"channel":"qr","timestamp":"2026-12-22T11:00:00-04:00","department":"La Paz","qr_payload_mismatch":true}' \
+  http://127.0.0.1:8000/v1/score
+curl -fsS -H "X-API-Key: $AEGIS_API_KEY" http://127.0.0.1:8000/v1/audit/verify
+curl -fsS -H "X-API-Key: $AEGIS_API_KEY" -o ROS-qr-008.json http://127.0.0.1:8000/v1/cases/qr-008/ros
+```
+
+### Verifying the journal
+
+**Revisión y modelo → Integridad del diario** checks the operational ledger. Console simulations use an isolated database. The [verifier](src/aegis_fraud/audit.py) walks a consistent SQL snapshot in sequence order. Each score and settlement commits its `prev_hash`, `record_hash` and an HMAC-authenticated high-water mark in the same transaction. Retries create no links. The first link starts with 64 zeroes. SHA-256 covers the compact UTF-8 JSON array `["aegis-event-v1", prev_hash, seq, txid, kind, transfer, result, features]` using the exact stored strings and JSON null for absent evidence.
+
+* Check **`valid`** even on HTTP 200. The response includes `verified_records`, `head_hash` and, on failure, `reason` and the first invalid sequence when known. Preserve evidence and investigate before resuming operations. ROS, SAR and closed-case exports verify the entire journal in their read snapshot and return 409 on failure.
+* Archive each successful nonempty checkpoint (sequence and hash) independently in write-protected storage. Supply both values on later checks with `?checkpoint_seq=...&checkpoint_hash=...`. The local seal detects tail deletion. Restoring an entire earlier database with its valid seal requires an external checkpoint to detect rollback. Protect `AEGIS_HASH_SALT` separately from the database.
+* The chain covers events and their linked feature snapshots. Separate policy, model, balance, review and inbox tables need independent controls. Startup replays the journal. Live writes check the head, tail and new links. Schedule full verification to catch changes to older rows. Full scans and exports cost O(number of events). Restrict and rate-limit these routes at the bank gateway.
+* **Upgrade** by stopping old writers, taking a verified backup and reconciling existing data first. Startup backfills recognized pre-chain ledgers under the write lock, using the same mode and salt. `migrated_through` identifies the last backfilled sequence. Integrity assurance starts at cutover. Archive the first checkpoint before accepting traffic.
+
+### Preliminary ROS and Bolivian regulatory scope
+
+The [Spanish sample](docs/ros-demo.pdf) illustrates the internal review workflow. The printable HTML and JSON include the suggested classification, a provisional geographic scope, department, telemetry, the score event's two hashes and a confidentiality notice. A new IP country alone cannot establish cross-border activity. The compliance officer must assess the facts, validate any proposed predicate offense and decide whether to submit through the authorized confidential channel. The system sends nothing to the UIF.
+
+* [ASFI Circular 885/2025](https://www.asfi.gob.bo/sites/default/files/2025-10/Bolet%C3%ADn%2069%20-%20septiembre%202025.pdf#page=3) concerns the formation and operation of financial technology companies. The hash chain is an engineering control. Applicability depends on the institution.
+* Consult the [UIF regulatory register](https://www.uif.gob.bo/index.php/normativa-externa/) for the applicable sector and CARONTE V2 manual. For financial intermediaries review the [2026 EIF instructions, RA 16/2026](https://www.uif.gob.bo/wp-content/uploads/2026/03/INSTRUCTIVO-EIF-R.A.-No.-16-1.pdf#page=9), [RA 50/2026](https://www.uif.gob.bo/wp-content/uploads/2026/06/R.A.50.2026-f-con-anexos-y-firma-colores.pdf) and subsequent amendments before relying on older RA 42/2022 materials.
+* The [UIF ROS guide for financial intermediaries](https://www.uif.gob.bo/wp-content/uploads/2025/09/Formulario-ROS-y-Guia-EIF.pdf#page=12) informs the geography and preliminary classification fields. The internal fraud label is a hypothesis. [Article 185 bis](https://gacetaoficialdebolivia.gob.bo/normas/verGratis_gob/168724) concerns laundering illicit proceeds. Assess potential fraud separately under [Article 335](https://obs.organojudicial.gob.bo/wp-content/anexos/archivos/normativa/e0abc5c64b992ee58de451af9c9acde8.pdf). The dossier provides no regulatory certification or automatic CARONTE filing.
+
 ## Analyst decisions and model governance
 
 Open **Revisión y modelo** on [the console](http://127.0.0.1:8000/ui). **Caso simulado** is a disposable practice workflow. **Consultar banco** retrieves an operational case using its original transaction ID. Analysts see the amount, recommendation, model score, ROS link, notes and current revision. The image below uses deliberately concentrated synthetic payments to demonstrate an alert.
@@ -205,6 +243,7 @@ The [multi-stage image](Dockerfile) runs as UID 10001. [Compose](docker-compose.
 | `POST /v1/events/webhook` | Service + signed request | Queue an attempt for asynchronous scoring |
 | `GET /v1/events/{transaction_id}` | Service | Read delivery status |
 | `GET /v1/model/health` | Service or analyst | Read PSI, baseline sizes and alerts |
+| `GET /v1/audit/verify` | Service or analyst | Check the event chain and optionally pin an independent checkpoint |
 | `GET /v1/cases/{transaction_id}/review` | Analyst | Read the current verdict, revision and notes |
 | `POST /v1/cases/{transaction_id}/review` | Analyst | Append a verdict with an audit note |
 | `GET /v1/cases/export` | Analyst | Download a snapshot page of closed cases |

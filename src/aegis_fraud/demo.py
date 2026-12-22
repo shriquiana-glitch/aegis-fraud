@@ -149,11 +149,11 @@ def dashboard() -> APIRouter:
     @router.get("/cases/{txid}/sar")
     async def demo_sar(request: Request, txid: Identifier) -> Response:
         demo: Demo = request.app.state.demo
-        return attachment(await demo.store.case(txid))
+        return attachment(await demo.store.snapshot(lambda op: op.verified_case(txid)))
 
     @router.get("/cases/{txid}/ros")
     async def demo_ros(request: Request, txid: Identifier, format: Export = "html") -> Response:
         demo: Demo = request.app.state.demo
-        return dossier(await demo.store.case(txid), format)
+        return dossier(await demo.store.snapshot(lambda op: op.verified_case(txid)), format)
 
     return router

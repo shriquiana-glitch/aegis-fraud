@@ -15,6 +15,26 @@ from .schema import Action, Factor, LocalRisk, Mode, Policy, PolicyVersion, Scor
 DEFAULT_MODEL = Path("artifacts/model.json")
 
 
+def mobile_blocks(tx: Transfer) -> list[Factor]:
+    """Use upstream integrity verdicts, never infer compromise from accessibility use."""
+    matches = []
+    if tx.accessibility_overlay_active:
+        matches.append(
+            Factor(
+                code="accessibility_overlay_active",
+                explanation="The bank detected a suspicious overlay on the payment screen",
+            )
+        )
+    if tx.qr_payload_mismatch:
+        matches.append(
+            Factor(
+                code="qr_payload_mismatch",
+                explanation="QR payment data differs from the verified payment instructions",
+            )
+        )
+    return matches
+
+
 class Artifact(BaseModel):
     threshold: float = Field(gt=0, le=1)
     model: str
@@ -59,6 +79,7 @@ class Engine:
         for (tx, features), raw in zip(items, probabilities, strict=True):
             probability = float(raw)
             rules = features.rules(self.policy) if matches is None else matches[len(decisions)]
+            rules = [*rules, *mobile_blocks(tx)]
             block = bool(rules) or probability >= self.policy.block_threshold
             context = (
                 local[len(decisions)] if local is not None else assess(tx, features, self.policy)
@@ -66,6 +87,13 @@ class Engine:
             reasons = [] if block else features.challenges(probability, self.policy)
             if not block:
                 reasons.extend(context.signals)
+                if tx.is_new_ip_country:
+                    reasons.append(
+                        Factor(
+                            code="is_new_ip_country",
+                            explanation="The bank reports a new IP country for this session",
+                        )
+                    )
             action: Action = "block" if block else ("challenge" if reasons else "allow")
             decisions.append(
                 Score(

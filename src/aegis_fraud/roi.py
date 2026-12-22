@@ -108,7 +108,13 @@ def parse_csv(text: str) -> Iterator[Historical]:
                 value = value.strip()
                 if not value and field not in required:
                     continue
-                if field in ("is_fraud", "settled"):
+                if field in (
+                    "is_fraud",
+                    "settled",
+                    "is_new_ip_country",
+                    "accessibility_overlay_active",
+                    "qr_payload_mismatch",
+                ):
                     if value.lower() not in {"1", "0", "true", "false"}:
                         raise ValueError
                     values[field] = value.lower() in {"true", "1"}
@@ -169,7 +175,9 @@ def replay(engine: Engine, rows: list[Historical], costs: Assumptions) -> Impact
         action = result.recommendation
         actions[action] += 1
         calendar.update(context.calendar)
-        signals.update({s.code for s in rules + context.signals + result.challenge_reasons})
+        signals.update(
+            {s.code for s in result.triggered_rules + context.signals + result.challenge_reasons}
+        )
         if row.is_fraud:
             if action != "allow":
                 flagged += tx.amount_minor

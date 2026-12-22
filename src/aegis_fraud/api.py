@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from sqlalchemy.exc import SQLAlchemyError
 
+from . import audit
 from .cases import attachment
 from .demo import Demo, dashboard
 from .drift import Health
@@ -95,7 +96,7 @@ def create_app(
         finally:
             await store.close()
 
-    app = FastAPI(title="Aegis-Fraud", version="0.7.0", lifespan=lifespan)
+    app = FastAPI(title="Aegis-Fraud", version="0.8.0", lifespan=lifespan)
     app.add_middleware(Guard)
     auth = Depends(APIKeyHeader(name="X-API-Key", auto_error=False))
     app.include_router(dashboard())
@@ -126,6 +127,36 @@ def create_app(
     @app.exception_handler(Conflict)
     async def conflict(_: Request, exc: Conflict) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(audit.IntegrityError)
+    async def integrity_failure(_: Request, exc: audit.IntegrityError) -> JSONResponse:
+        return JSONResponse(
+            {
+                "detail": "Event journal integrity check failed",
+                "reason": exc.reason,
+                "first_invalid_seq": exc.seq,
+            },
+            status_code=409,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/v1/audit/verify", dependencies=[auth])
+    async def verify_ledger(
+        response: Response,
+        checkpoint_seq: int | None = Query(None, ge=1, le=2**63 - 1),
+        checkpoint_hash: str | None = Query(None, pattern=r"^[a-f0-9]{64}$"),
+    ) -> audit.Verification:
+        """Verify a consistent event snapshot, optionally against an off-site checkpoint."""
+        if (checkpoint_seq is None) != (checkpoint_hash is None):
+            raise HTTPException(422, "Supply the checkpoint sequence and hash together")
+        pin = (checkpoint_seq, checkpoint_hash) if checkpoint_seq and checkpoint_hash else None
+        result = await store.snapshot(lambda op: audit.verify(op.db, op.tokens, pin))
+        if not result.valid:
+            logging.getLogger(__name__).error(
+                "audit_failure reason=%s seq=%s", result.reason, result.first_invalid_seq
+            )
+        response.headers["Cache-Control"] = "no-store"
+        return result
 
     @app.get("/v1/model/health", dependencies=[auth])
     async def health_report(response: Response) -> Health:
@@ -283,7 +314,7 @@ def create_app(
     )
     async def sar(transaction_id: Identifier) -> Response:
         """Download an investigation snapshot as of the original decision."""
-        return attachment(await store.case(transaction_id))
+        return attachment(await store.snapshot(lambda op: op.verified_case(transaction_id)))
 
     @app.get(
         "/v1/cases/{transaction_id}/ros",
@@ -291,7 +322,7 @@ def create_app(
         responses={200: {"content": {"text/html": {}, "application/json": {}}}},
     )
     async def ros(transaction_id: Identifier, format: Export = "json") -> Response:
-        return dossier(await store.case(transaction_id), format)
+        return dossier(await store.snapshot(lambda op: op.verified_case(transaction_id)), format)
 
     return app
 

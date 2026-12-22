@@ -8,6 +8,7 @@ from typing import Literal
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import audit
 from .cases import reconstruct
 from .database import ConnectionType
 from .drift import WINDOW, Health, monitor
@@ -168,6 +169,7 @@ class Operations:
         return self._record(txid, seq, revision, change.status, actor, at, sealed)
 
     def export(self, after: int, limit: int, snapshot: int | None) -> ExportPage:
+        verification = self.require_integrity()
         current = self._integer("SELECT COALESCE(MAX(seq),0) FROM reviews")
         until = current if snapshot is None else min(current, snapshot)
         rows = self.db.execute(
@@ -181,7 +183,7 @@ class Operations:
         cases = []
         for row in rows[:limit]:
             review = self._record(*row)
-            report = reconstruct(self.db, self.engine, row[0])
+            report = reconstruct(self.db, self.engine, row[0], verification)
             if report is None:
                 raise UnknownTransfer("Missing case")
             cases.append(
@@ -192,6 +194,24 @@ class Operations:
             cases=cases,
             next_after=cases[-1].review.sequence if len(rows) > limit else None,
         )
+
+    def require_integrity(self) -> audit.Verification:
+        result = audit.verify(self.db, self.tokens)
+        if not result.valid:
+            raise audit.IntegrityError(result.reason or "invalid", result.first_invalid_seq)
+        return result
+
+    def verified_case(self, transaction_id: str) -> CaseReport | None:
+        # Read the chain, evidence and linked settlements in one SQL snapshot.
+        verification = self.require_integrity()
+        txid = self.tokens.digest("transaction", transaction_id)
+        report = reconstruct(self.db, self.engine, txid, verification)
+        if report:
+            report.transaction = report.transaction.model_copy(
+                update={"transaction_id": transaction_id}
+            )
+            report.score.transaction_id = transaction_id
+        return report
 
     def health(self) -> Health:
         version = self.engine.version

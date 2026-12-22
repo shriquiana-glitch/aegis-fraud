@@ -7,6 +7,7 @@ from collections.abc import Iterator
 import networkx as nx
 from fastapi import HTTPException, Response
 
+from .audit import IntegrityError, Verification
 from .database import ConnectionType
 from .engine import Artifact, Engine
 from .features import Features
@@ -29,15 +30,19 @@ def _prior_settlements(db: ConnectionType, before: int) -> Iterator[tuple[str, s
         before = int(rows[-1][0])
 
 
-def reconstruct(db: ConnectionType, engine: Engine, txid: str) -> CaseReport | None:
+def reconstruct(
+    db: ConnectionType, engine: Engine, txid: str, verification: Verification
+) -> CaseReport | None:
     row = db.execute(
-        """SELECT e.seq,transfer,result,features FROM events e
+        """SELECT e.seq,transfer,result,features,e.prev_hash,e.record_hash FROM events e
            LEFT JOIN evidence a ON a.seq=e.seq WHERE txid=? AND kind='score'""",
         (txid,),
     ).fetchone()
     if not row:
         return None
-    seq, raw, result, features = row
+    seq, raw, result, features, prev_hash, record_hash = row
+    if not verification.valid or not 1 <= seq <= verification.verified_records:
+        raise IntegrityError("unverified_case", seq)
     tx = Transfer.model_validate_json(raw)
     score = Score.model_validate_json(result)
     if features and score.recommendation == "allow":
@@ -81,6 +86,9 @@ def reconstruct(db: ConnectionType, engine: Engine, txid: str) -> CaseReport | N
         "SELECT policy FROM policy_audit WHERE version=?", (score.policy_version,)
     ).fetchone()
     return CaseReport(
+        chain_verified=verification.valid,
+        prev_hash=prev_hash,
+        record_hash=record_hash,
         feature_values=Features(*json.loads(features))._asdict() if features else {},
         policy=PolicyVersion.model_validate_json(policy[0]) if policy else None,
         transaction=tx,

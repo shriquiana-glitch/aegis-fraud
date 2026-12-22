@@ -171,7 +171,7 @@ class Guard:
                     path == "/ui"
                     or path.startswith("/ui/")
                     or path.startswith("/v1/cases/")
-                    or path == "/v1/model/health"
+                    or path in ("/v1/model/health", "/v1/audit/verify")
                 )
             )
             or (role == "verifier" and scope["path"] != "/v1/settle")

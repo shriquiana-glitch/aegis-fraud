@@ -99,6 +99,23 @@ For a new pilot, export `AEGIS_MODE=shadow` before starting Compose. Use a separ
 4. For labeled extracts use the [financial simulator](../README.md#financial-impact-simulator). Authorize file upload separately at the gateway, reject unexpected origins and disable request body logging and caching. Use pseudonymous identifiers and a representative observation period. Check rates by channel, institution, customer segment and calendar window.
 5. Before enforcement, review missed cases, false interventions, assumptions and local obligations with the bank. Provision an independent enforcement ledger, validate its history and policy, then switch routing under change control. Shadow approvals cannot be promoted into enforcement decisions by changing a flag.
 
+## Phase 8 journal cutover and recovery
+
+1. Stop every writer. Reconcile postings, retain a protected backup and rehearse the upgrade on an isolated copy. Preserve the original mode and salt. The first upgraded writer adds two columns and backfills recognized tokenized journals in a single write transaction. Plan for lock time, disk space and WAL growth. Keep older binaries offline after migration.
+2. Use the service or analyst key to call `GET /v1/audit/verify`. Inspect `valid`, `verified_records` and `migrated_through` against the reconciled event count. The liveness probe alone cannot establish journal integrity. The first seal cannot establish whether earlier data was altered before the upgrade.
+3. Store the sequence and hash of each verified nonempty head with the ledger identifier and observation time in an independent write-protected archive. Restrict archive writes and separate custody of the HMAC secret. Pin a known checkpoint for the same ledger on subsequent scans and after restoring a backup.
+
+```sh
+curl -fsSG -H "X-API-Key: $AEGIS_API_KEY" \
+  --data-urlencode "checkpoint_seq=$CHECKPOINT_SEQ" \
+  --data-urlencode "checkpoint_hash=$CHECKPOINT_HASH" \
+  http://127.0.0.1:8000/v1/audit/verify
+```
+
+4. Gate traffic on a successful check with `valid=true`. Run periodic scans away from peak load. On a mismatch, quarantine the affected writer at the gateway, preserve the database, logs and independent checkpoints, and escalate to security and compliance. Compare a trusted recovery copy with the archived checkpoint and reconcile later postings with the bank before reopening. Never regenerate the seal to clear a failed verification.
+
+See [journal scope and regulatory references](../README.md#verifying-the-journal). Keep an independent audit trail for policy revisions, analyst access, review history and other records outside the event chain.
+
 ## Phase 7 migration and operations
 
 The service reads health and export pages from separate read-only snapshots on file-backed SQLite and PostgreSQL. Page size still affects CPU, memory and database load. Limit concurrent reporting requests at the gateway.

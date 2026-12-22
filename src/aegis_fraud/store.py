@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import sqlite3
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -11,8 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
+from . import audit
 from .bolivia import assess
-from .cases import reconstruct
 from .database import ConnectionType
 from .engine import Engine
 from .features import LOCAL, Features, History, OutOfOrder
@@ -44,6 +45,8 @@ CREATE TABLE IF NOT EXISTS events (
     kind TEXT NOT NULL CHECK(kind IN ('score','settle')),
     transfer TEXT NOT NULL,
     result TEXT NOT NULL,
+    prev_hash TEXT NOT NULL,
+    record_hash TEXT NOT NULL,
     UNIQUE(txid,kind)
 );
 CREATE TABLE IF NOT EXISTS balances (
@@ -61,6 +64,7 @@ CREATE TABLE IF NOT EXISTS policy_audit(
 CREATE TABLE IF NOT EXISTS attestations(reference TEXT PRIMARY KEY,txid TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS shadow_alerts(seq BIGINT PRIMARY KEY, alert TEXT NOT NULL);
 """
+    + audit.HEAD_TABLE
     + OPERATIONS_TABLES
 )
 
@@ -76,12 +80,13 @@ class Journal[DB: ConnectionType]:
 
     def invalidate(self) -> None:
         self.history = History()
-        self.cursor = 0
+        self.tip = audit.Head()
 
     def initialize(self) -> None:
         # Phase 5 ledgers can continue enforcing. Never mix enforcement and observation.
         purpose = "aegis-shadow-v6" if self.engine.mode == "shadow" else "aegis-v5"
-        marker = self.tokens.digest("ledger", purpose)
+        legacy = self.tokens.digest("ledger", purpose)
+        marker = self.tokens.digest("ledger", "chained-v1-" + purpose)
         saved = self.db.execute("SELECT marker FROM ledger_identity WHERE id=1").fetchone()
         if saved is None:
             if (
@@ -91,13 +96,24 @@ class Journal[DB: ConnectionType]:
                 raise RuntimeError("Legacy ledger detected. Use a new DB or migrate offline.")
             self.db.execute("INSERT INTO ledger_identity VALUES (1,?)", (marker,))
             self._audit(self.engine.policy, "system", "initial")
+            audit.Head().save(self.db, self.tokens)
+        elif saved[0] == legacy:
+            audit.migrate(self.db, self.tokens)
+            self.db.execute("UPDATE ledger_identity SET marker=? WHERE id=1", (marker,))
         elif saved[0] != marker:
             raise RuntimeError("AEGIS_HASH_SALT or AEGIS_MODE does not match this ledger")
         self.db.execute(
             "INSERT INTO models VALUES (?,?) ON CONFLICT(version) DO NOTHING",
             (self.engine.version, self.engine.artifact.model_dump_json()),
         )
-        self._sync()
+        try:
+            self._sync()
+        except audit.IntegrityError as exc:
+            # Keep read-only verification available even if startup replay fails.
+            logging.getLogger(__name__).error(
+                "journal_replay_failed reason=%s seq=%s", exc.reason, exc.seq
+            )
+            self.invalidate()
 
     def _audit(self, policy: PolicyVersion, user: str, reason: str) -> None:
         self.db.execute(
@@ -127,11 +143,7 @@ class Journal[DB: ConnectionType]:
             return new
 
     def case(self, txid: str) -> CaseReport | None:
-        found = reconstruct(self.db, self.engine, self.tokens.digest("transaction", txid))
-        if found:
-            found.transaction = found.transaction.model_copy(update={"transaction_id": txid})
-            found.score.transaction_id = txid
-        return found
+        return self.operation(lambda op: op.verified_case(txid))
 
     def alerts(self, after: int, limit: int) -> list[ShadowAlert]:
         return [
@@ -147,16 +159,38 @@ class Journal[DB: ConnectionType]:
         ).fetchone()
         assert current
         self.engine.policy = PolicyVersion.model_validate_json(current[0])
-        for seq, kind, payload, result in self.db.execute(
-            "SELECT seq,kind,transfer,result FROM events WHERE seq > ? ORDER BY seq",
-            (self.cursor,),
-        ):
-            tx = Transfer.model_validate_json(payload)
-            if kind == "score":
+        head = audit.read_head(self.db, self.tokens)
+        if not self.tip.seq:
+            audit.check_start(self.db)
+        if head.seq < self.tip.seq:
+            raise audit.IntegrityError("rollback")
+        for event in audit.events(self.db, self.tip.seq):
+            self.tip = event.check(self.tip)
+            tx = Transfer.model_validate_json(event.transfer)
+            if event.kind == "score":
                 self.history.attempt(tx)
             else:
-                self.history.settle(tx, Settlement.model_validate_json(result).settled_at)
-            self.cursor = seq
+                self.history.settle(tx, Settlement.model_validate_json(event.result).settled_at)
+        if head.seq != self.tip.seq or head.record_hash != self.tip.record_hash:
+            raise audit.IntegrityError("checkpoint_mismatch")
+        self.tip = head
+        if head.seq:
+            tail = self.db.execute(audit.SELECT_EVENT + "WHERE e.seq=?", (head.seq,)).fetchone()
+            if (
+                not tail
+                or audit.Event(*tail).digest() != head.record_hash
+                or tail[7] != head.record_hash
+            ):
+                raise audit.IntegrityError("tail_mismatch", head.seq)
+
+    def _link(
+        self, txid: str, kind: str, payload: str, result: str, features: str | None
+    ) -> tuple[int, str, str]:
+        seq = self.tip.seq + 1
+        previous = self.tip.record_hash
+        digest = audit.Event(seq, txid, kind, payload, result, features, previous, "").digest()
+        self.tip = audit.Head(seq, digest, self.tip.migrated_through)
+        return seq, previous, digest
 
     @contextmanager
     def _transaction(self) -> Iterator[None]:
@@ -175,8 +209,7 @@ class Journal[DB: ConnectionType]:
         except BaseException:
             self.db.rollback()
             # A failed write after read() could have expired edges prematurely.
-            self.history = History()
-            self.cursor = 0
+            self.invalidate()
             raise
 
     def _find(self, txid: str, kind: str) -> tuple[str, str] | None:
@@ -245,24 +278,22 @@ class Journal[DB: ConnectionType]:
                 results.append(exc)
         decisions = self.engine.batch(items, matches, local_risk)
         if items:
-            values = ",".join(["(?,?,'score',?,?)"] * len(items))
+            values = ",".join(["(?,?,'score',?,?,?,?)"] * len(items))
             evidence = ",".join(["(?,?)"] * len(items))
             args: list[str | int] = []
             snapshots: list[str | int] = []
             for (tx, row), decision in zip(items, decisions, strict=True):
-                self.cursor += 1
-                args.extend(
-                    [
-                        self.cursor,
-                        tx.transaction_id,
-                        tx.model_dump_json(),
-                        decision.model_dump_json(),
-                    ]
+                raw_tx = tx.model_dump_json()
+                raw_score = decision.model_dump_json()
+                features = json.dumps(row)
+                seq, prev, digest = self._link(
+                    tx.transaction_id, "score", raw_tx, raw_score, features
                 )
-                snapshots.extend([self.cursor, json.dumps(row)])
+                args.extend([seq, tx.transaction_id, raw_tx, raw_score, prev, digest])
+                snapshots.extend([seq, features])
                 if decision.mode == "shadow" and decision.recommendation != "allow":
                     alert = ShadowAlert(
-                        sequence=self.cursor,
+                        sequence=seq,
                         transaction_token=tx.transaction_id,
                         timestamp=tx.timestamp,
                         recommendation=decision.recommendation,
@@ -284,12 +315,15 @@ class Journal[DB: ConnectionType]:
                     )
                     self.db.execute(
                         "INSERT INTO shadow_alerts VALUES (?,?)",
-                        (self.cursor, alert.model_dump_json()),
+                        (self.tip.seq, alert.model_dump_json()),
                     )
             self.db.execute(
-                "INSERT INTO events(seq,txid,kind,transfer,result) VALUES " + values, args
+                "INSERT INTO events(seq,txid,kind,transfer,result,prev_hash,record_hash) VALUES "
+                + values,
+                args,
             )
             self.db.execute("INSERT INTO evidence VALUES " + evidence, snapshots)
+            self.tip.save(self.db, self.tokens)
         resolved: list[Score | Conflict | OutOfOrder] = []
         for tx, item in zip(raw if raw is not None else requests, results, strict=True):
             value = decisions[item] if isinstance(item, int) else item
@@ -334,11 +368,14 @@ class Journal[DB: ConnectionType]:
                     "INSERT INTO attestations VALUES (?,?)", (event.step_up_reference, txid)
                 )
             tx = Transfer.model_validate_json(original[0])
-            self.cursor += 1
+            result = event.model_dump_json()
+            seq, prev, digest = self._link(txid, "settle", original[0], result, None)
             self.db.execute(
-                "INSERT INTO events(seq,txid,kind,transfer,result) VALUES (?,?,'settle',?,?)",
-                (self.cursor, txid, original[0], event.model_dump_json()),
+                "INSERT INTO events(seq,txid,kind,transfer,result,prev_hash,record_hash) "
+                "VALUES (?,?,'settle',?,?,?,?)",
+                (seq, txid, original[0], result, prev, digest),
             )
+            self.tip.save(self.db, self.tokens)
             self.db.executemany(
                 """INSERT INTO balances(account,net_minor) VALUES (?,?)
                    ON CONFLICT(account) DO UPDATE

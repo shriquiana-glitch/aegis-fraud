@@ -242,7 +242,10 @@ footer { color:var(--muted); font-size:11.5px; margin-top:18px; flex-wrap:wrap }
 #reviewForm select,#reviewForm textarea { width:100%; resize:vertical }
 #reviewForm .row { margin-top:14px }
 #reviewForm .small { flex:1 1 200px }
-#refreshHealth { padding:6px 10px; font-size:12px }
+#refreshHealth,#verifyAudit { padding:6px 10px; font-size:12px }
+#auditStatus { font-size:14px; font-weight:600 }
+#auditHash { display:block; overflow-wrap:anywhere; margin-top:6px; font-size:12px }
+#reviewRosJson { font-size:13px }
 #healthState { font-size:14px; margin:16px 0; font-weight:600 }
 .govgrid p { margin-top:10px }
 #downloadCases { display:inline-flex; align-items:center; gap:8px; margin:18px 0 3px }
@@ -467,7 +470,7 @@ footer { color:var(--muted); font-size:11.5px; margin-top:18px; flex-wrap:wrap }
 </section>
 </aside>
 </div>
-<footer><span id="model"></span><span>Montos en BOB · Hora local UTC−4 · v0.7.0</span></footer>
+<footer><span id="model"></span><span>Montos en BOB · Hora local UTC−4 · v0.8.0</span></footer>
 </div>
 <section id="impact" hidden aria-label="Simulador de Impacto Financiero / Shadow Replay">
  <div class="title"><div><h1>Simulador de Impacto Financiero</h1><p>Compara el fraude potencialmente evitable con el costo de intervenir.</p></div>
@@ -535,7 +538,7 @@ footer { color:var(--muted); font-size:11.5px; margin-top:18px; flex-wrap:wrap }
    <div id="reviewDetail" hidden>
     <div class="row"><b id="reviewId" class="mono"></b><span class="chip" id="reviewStatus"></span></div>
     <div class="evidence"><div><h3>Importe</h3><strong id="reviewAmount"></strong></div><div><h3>Score</h3><strong id="reviewScore"></strong></div><div><h3>Recomendación</h3><strong id="reviewAction"></strong></div></div>
-    <div class="row"><a id="reviewRos" target="_blank" rel="noopener">Abrir dossier ROS ↗</a><span class="small" id="reviewMeta"></span></div>
+    <div class="row"><a id="reviewRos" target="_blank" rel="noopener">Abrir dossier ROS ↗</a><a id="reviewRosJson" download>Descargar ROS (JSON)</a><span class="small" id="reviewMeta"></span></div>
     <form id="reviewForm">
      <label for="verdict">Dictamen del analista</label>
      <select id="verdict" required>
@@ -556,6 +559,12 @@ footer { color:var(--muted); font-size:11.5px; margin-top:18px; flex-wrap:wrap }
     <div id="driftMetrics"></div>
     <p id="healthSample" class="small"></p>
     <p class="small">El PSI compara pagos del banco con el entrenamiento. Un valor ≥ 0,20 activa una alerta. Las muestras pequeñas pueden generar señales inestables.</p>
+   </section>
+   <section class="panel">
+    <div class="row"><h2>Integridad del diario</h2><button id="verifyAudit" type="button">Verificar</button></div>
+    <p id="auditStatus" role="status"></p>
+    <p id="auditCount" class="small"></p>
+    <code id="auditHash" class="mono"></code>
    </section>
    <section class="panel">
     <h2>Etiquetas verificadas</h2>
@@ -582,6 +591,9 @@ const scenarios=[
  ['retry','retry','Reintento idempotente','Repetir selección','Reintento Idempotente']
 ];
 const ruleText={
+ accessibility_overlay_active:['Superposición sospechosa','El banco detectó una superposición de pantalla durante el pago.'],
+ qr_payload_mismatch:['Posible quishing','El contenido del QR difiere de la orden verificada.'],
+ is_new_ip_country:['País de IP nuevo','Verificar la identidad ante un cambio de país de conexión.'],
  qr_baiting:['QR cerca del límite','Pago QR a cuenta nueva de noche o en fin de semana.'],
  threshold_probing:['Sondeo de umbral','Tres intentos crecientes desde el mismo dispositivo.'],
  payday_drain:['Vaciado en fecha de pago','Primer envío a cuenta reciente con salida elevada del saldo.'],
@@ -912,6 +924,7 @@ simulate('ring');
      put('reviewScore',percent(evidence.score.model_score)+' %');put('reviewAction',decisions[evidence.score.recommendation]);
      $('reviewAction').dataset.action=evidence.score.recommendation;
      $('reviewRos').href=url+'/ros?format=html';
+     $('reviewRosJson').href=url+'/ros?format=json';
      put('labelInfo',demo?'Práctica aislada. No genera etiquetas para el banco.':'El dictamen se guarda en el historial de auditoría del banco.');
      feedback('');displayReview(record);
    }catch(err){
@@ -959,6 +972,31 @@ simulate('ring');
    finally{$('refreshHealth').disabled=false}
  }
  $('refreshHealth').onclick=health;
+ async function verifyAudit(){
+   if($('verifyAudit').disabled)return;
+   $('verifyAudit').disabled=true;
+   $('auditStatus').style.color='var(--muted)';
+   put('auditStatus','Verificando la cadena SHA-256…');put('auditCount','');put('auditHash','');
+   try{
+     const response=await fetch('/v1/audit/verify',{cache:'no-store'});
+     if(!response.ok)throw Error();
+     const data=await response.json();
+     if(data.valid===false){
+       $('auditStatus').style.color='#991B1B';
+       put('auditStatus','Alerta de integridad'+(data.first_invalid_seq?' · Registro '+data.first_invalid_seq:''));
+       put('auditCount','Verificación fallida. Suspenda las exportaciones y avise a Seguridad.');
+     }else if(data.valid===true&&data.verified_records===0){
+       put('auditStatus','Sin operaciones del banco');
+     }else if(data.valid===true&&data.head_hash){
+       $('auditStatus').style.color='var(--mint)';
+       put('auditStatus','Cadena SHA-256 verificada');
+       put('auditCount',data.verified_records.toLocaleString('es-BO')+' registros del banco · Último hash');
+       put('auditHash',data.head_hash);
+     }else throw Error();
+   }catch{put('auditStatus','Verificación no disponible.')}
+   finally{$('verifyAudit').disabled=false}
+ }
+ $('verifyAudit').onclick=verifyAudit;
  $('lookup').onsubmit=e=>{e.preventDefault();loadCase($('lookupId').value.trim(),false)};
  $('useDemo').onclick=()=>loadCase(ops[selected]?.transfer.transaction_id,true);
  function switchView(view){
@@ -966,7 +1004,7 @@ simulate('ring');
      $(id).hidden=view!==id;$(button).setAttribute('aria-pressed',String(view===id));
    }
    if(view==='impact'&&!initialized){initialized=true;form.requestSubmit()}
-   if(view==='governance'){health();if(!activeCase)$('useDemo').click()}
+   if(view==='governance'){health();verifyAudit();if(!activeCase)$('useDemo').click()}
    if(view==='investigation')diagram();
  }
  $('caseLink').onclick=()=>{activeCase=null;switchView('governance');window.scrollTo(0,0)};

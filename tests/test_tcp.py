@@ -7,8 +7,9 @@ import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 
 import httpx
@@ -17,7 +18,7 @@ import uvicorn
 
 from aegis_fraud.api import create_app
 from aegis_fraud.demo import Operation
-from aegis_fraud.schema import CaseReport, Score
+from aegis_fraud.schema import CaseReport, Score, Transfer
 from aegis_fraud.security import Access, Tokens
 
 KEY = "test-only-service-0000000000000000000"
@@ -252,6 +253,7 @@ def test_shadow_observer(model_path: Path, tmp_path: Path, monkeypatch: pytest.M
         {**payload(f"shadowPrivate{i}", "privatePayer", "collector"), "amount_minor": amount}
         for i, amount in enumerate((5000, 20000, 180000))
     ]
+    c["qr_payload_mismatch"] = True
     with live(model_path, path) as client:
         configure_pilot(client)
         first = client.post("/v1/score", json=a).raise_for_status().json()
@@ -276,6 +278,7 @@ def test_shadow_observer(model_path: Path, tmp_path: Path, monkeypatch: pytest.M
         assert len(rows) == 3
         assert rows[-1]["transaction_token"] == TOKENS.digest("transaction", "shadowPrivate2")
         assert "threshold_probing" in rows[-1]["signals"]
+        assert "qr_payload_mismatch" in rows[-1]["signals"]
         assert client.get(route + "?after=1&limit=1").json() == rows[1:2]
         assert client.get(route + "?after=3").json() == []
         ros = client.get("/v1/cases/shadowPrivate2/ros").raise_for_status().json()
@@ -368,6 +371,160 @@ def payload(txid: str, sender: str, recipient: str) -> dict[str, object]:
 
 def confirmation(txid: str) -> dict[str, str]:
     return {"transaction_id": txid, "settled_at": AT}
+
+
+VERIFY = "/v1/audit/verify"
+
+
+@pytest.mark.tcp
+def test_mobile_integrity_and_ros(model_path: Path, tmp_path: Path) -> None:
+    path = tmp_path / "mobile.db"
+    route = "/v1/cases/qr_payload_mismatch/ros"
+    with live(model_path, path) as client:
+        assert client.get(VERIFY, headers={"X-API-Key": "wrong"}).status_code == 401
+        assert client.get(VERIFY).json()["verified_records"] == 0
+        base = payload("base", "from", "to")
+        for invalid in [{"department": "Unknown"}, {"qr_payload_mismatch": "false"}]:
+            assert client.post("/v1/score", json=base | invalid).status_code == 422
+        assert client.post("/v1/score", json=base).json()["decision"] == "allow"
+        old = client.get("/v1/cases/base/ros").json()["clasificacion_regulatoria_preliminar"]
+        assert old["departamento"] is None and old["integridad"]["prev_hash"] == "0" * 64
+        challenge = (
+            client.post(
+                "/v1/score",
+                json={**payload("abroad", "traveler", "shop"), "is_new_ip_country": True},
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert challenge["decision"] == "challenge"
+        assert "is_new_ip_country" in {r["code"] for r in challenge["challenge_reasons"]}
+        for signal in ("accessibility_overlay_active", "qr_payload_mismatch"):
+            tx = {
+                **payload(signal, signal, "vendor"),
+                signal: True,
+                "department": "Potosí",
+                "is_new_ip_country": True,
+            }
+            decision = client.post("/v1/score", json=tx).raise_for_status().json()
+            assert decision["decision"] == "block"
+            assert signal in {r["code"] for r in decision["triggered_rules"]}
+            assert client.post("/v1/score", json=tx).json() == decision
+            assert client.post("/v1/score", json={**tx, signal: False}).status_code == 409
+            assert client.post("/v1/settle", json=confirmation(signal)).status_code == 409
+        report = client.get(route).raise_for_status().json()
+        html = client.get(route + "?format=html").raise_for_status().text
+        assert report["telemetria"]["qr_payload_mismatch"] is True
+        section = report["clasificacion_regulatoria_preliminar"]
+        assert section["departamento"] == "Potosí" and "Bolivia" in section["alcance_geografico"]
+        assert section["delito_precedente_sugerido"] == (
+            "Art. 185 Bis CP - Estafas y otras defraudaciones / Fraude Digital"
+        )
+        assert "legitimación" in section["nota_juridica"]
+        assert "remisión confidencial a la UIF" in section["aviso_cumplimiento"]
+        proof = section.pop("integridad")
+        assert all(value in html for value in section.values())
+        assert proof["verificada"] and proof["secuencia"] == 4
+        assert proof["prev_hash"] in html and proof["record_hash"] in html
+        assert "quishing" in html
+        audit = client.get(VERIFY).raise_for_status().json()
+        assert audit["valid"] and audit["verified_records"] == 4
+        assert audit["head_hash"] == proof["record_hash"]
+    with closing(sqlite3.connect(path)) as db:
+        previous = "0" * 64
+        for row in db.execute(
+            """SELECT seq,txid,kind,transfer,result,features,prev_hash,record_hash
+            FROM events LEFT JOIN evidence USING(seq) ORDER BY seq"""
+        ):
+            assert previous == row[-2]
+            body = json.dumps(
+                ["aegis-event-v1", previous, *row[:-2]], ensure_ascii=False, separators=(",", ":")
+            )
+            previous = sha256(body.encode()).hexdigest()
+            assert previous == row[-1]
+        assert previous == audit["head_hash"]
+
+
+@pytest.mark.tcp
+@pytest.mark.parametrize(
+    ("sql", "reason", "seq"),
+    [
+        ("UPDATE events SET result='{}' WHERE seq=2", "record_hash", 2),
+        ("UPDATE events SET transfer='{}' WHERE seq=1", "record_hash", 1),
+        ("UPDATE events SET prev_hash='bad' WHERE seq=3", "previous_hash", 3),
+        ("DELETE FROM evidence WHERE seq=1", "record_hash", 1),
+        ("DELETE FROM events WHERE seq=2", "sequence_gap", 2),
+        ("DELETE FROM events WHERE seq=3", "length_mismatch", 3),
+        ("DELETE FROM events", "length_mismatch", 1),
+        ("UPDATE audit_head SET seq=0", "checkpoint_authentication", None),
+        ("DELETE FROM audit_head", "missing_checkpoint", None),
+    ],
+)
+def test_tampered_journal(
+    model_path: Path, tmp_path: Path, sql: str, reason: str, seq: int | None
+) -> None:
+    path = tmp_path / "tampered.db"
+    with live(model_path, path) as client:
+        client.post("/v1/score", json=payload("a", "sender", "shop")).raise_for_status()
+        client.post("/v1/settle", json=confirmation("a")).raise_for_status()
+        head = client.get(VERIFY).json()
+        assert head["valid"] and head["verified_records"] == 2
+        client.post("/v1/score", json=payload("b", "customer", "market")).raise_for_status()
+        pin = {"checkpoint_seq": "2", "checkpoint_hash": str(head["head_hash"])}
+        assert client.get(VERIFY, params=pin).json()["valid"]
+        assert client.get(VERIFY, params={"checkpoint_seq": 2}).status_code == 422
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(sql)
+        result = client.get(VERIFY).raise_for_status()
+        assert result.headers["cache-control"] == "no-store"
+        data = result.json()
+        assert not data["valid"] and data["reason"] == reason and data["first_invalid_seq"] == seq
+        for export in ("ros", "sar", "ros?format=html"):
+            assert client.get("/v1/cases/a/" + export).status_code == 409
+    with live(model_path, path) as client:
+        assert client.get(VERIFY).json() == data
+        assert client.post("/v1/score", json=payload("c", "one", "two")).status_code == 409
+
+
+@pytest.mark.tcp
+def test_legacy_cutover_and_external_checkpoint(model_path: Path, tmp_path: Path) -> None:
+    path = tmp_path / "legacy.db"
+    tx = payload("original", "member", "merchant")
+    with live(model_path, path) as client:
+        first = client.post("/v1/score", json=tx).raise_for_status().json()
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DROP TABLE audit_head")
+        for column in ("prev_hash", "record_hash"):
+            db.execute(f"ALTER TABLE events DROP COLUMN {column}")
+        db.execute("UPDATE ledger_identity SET marker=?", (TOKENS.digest("ledger", "aegis-v5"),))
+        db.execute(
+            "UPDATE events SET transfer=?",
+            (
+                json.dumps(
+                    TOKENS.transfer(Transfer.model_validate(tx)).model_dump(
+                        mode="json", exclude_none=True
+                    )
+                ),
+            ),
+        )
+    with live(model_path, path) as client:
+        old = client.get(VERIFY).json()
+        assert old["valid"] and old["migrated_through"] == 1
+        assert client.post("/v1/score", json=tx).json() == first
+        with (
+            closing(sqlite3.connect(path)) as db,
+            closing(sqlite3.connect(tmp_path / "old.db")) as backup,
+        ):
+            db.backup(backup)
+        client.post("/v1/settle", json=confirmation("original")).raise_for_status()
+        latest = client.get(VERIFY).json()
+        assert latest["valid"] and latest["verified_records"] == 2
+    with live(model_path, tmp_path / "old.db") as client:
+        assert client.get(VERIFY).json() == old
+        pin = {"checkpoint_seq": "2", "checkpoint_hash": str(latest["head_hash"])}
+        assert client.get(VERIFY, params=pin).json()["reason"] == "external_checkpoint_missing"
+        pin["checkpoint_seq"] = "1"
+        assert client.get(VERIFY, params=pin).json()["reason"] == "external_checkpoint_mismatch"
 
 
 @pytest.mark.tcp
@@ -691,6 +848,8 @@ def test_control_plane_and_step_up(
         batch = client.get("/v1/cases/export", headers=ANALYST_HEADERS).raise_for_status().json()
         assert len(batch["cases"]) == 1 and not batch["cases"][0]["is_fraud"]
         assert batch["cases"][0]["case"]["score"]["decision"] == "block"
+        state = client.get(VERIFY, headers=ANALYST_HEADERS).raise_for_status().json()
+        assert state["valid"] and state["verified_records"] == 5
     if path is not None:
         db = sqlite3.connect(path)
         try:
