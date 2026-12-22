@@ -164,6 +164,35 @@ footer{display:flex;justify-content:space-between;gap:12px;margin-top:16px;color
 #impact .signal{background:var(--soft);padding:6px 10px;border-radius:6px;font-size:13px}
 @media(max-width:960px){.simgrid{grid-template-columns:1fr}#impact .costs{grid-template-columns:1fr 1fr}}
 @media(max-width:650px){.details,#impact .costs{grid-template-columns:1fr}#impact .panel{padding:14px}.kpis{gap:8px}.kpis strong{font-size:19px;overflow-wrap:anywhere}.kpis h3{font-size:10px;letter-spacing:.6px}.views{gap:18px}}
+#governance .title p,#governance .small{color:var(--muted);margin-top:8px}
+#governance .title{flex-wrap:wrap}
+.govgrid{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:18px;align-items:start}
+.govgrid .panel{padding:22px;margin-bottom:18px}
+.govgrid h2{font-size:18px}
+.govgrid .row{flex-wrap:wrap}
+#lookup,.evidence{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}
+#lookup input{flex:1;min-width:150px}
+#governance input,#governance textarea,#governance select{font:inherit;color:var(--text);padding:11px;border:1px solid var(--line);background:var(--bg);border-radius:7px}
+#governance button,#caseLink{padding:10px 14px;border-radius:7px;font-weight:600}
+#governance a,#caseLink{color:var(--blue)}
+#caseLink{width:100%;margin-top:10px}
+#governance #saveReview,#governance #findBank{color:#09231d;background:var(--mint)}
+#governance #useDemo,#governance #refreshHealth{color:var(--blue);background:var(--soft)}
+#governance #refreshHealth{font-size:12px}
+#reviewDetail{border-top:1px solid var(--line);margin-top:16px;padding-top:20px}
+#reviewId{overflow-wrap:anywhere}
+#reviewStatus{color:var(--amber)}
+.evidence>div{flex:1;background:var(--soft);border-radius:8px;padding:14px}
+.evidence strong{display:block;font-size:20px;margin-top:6px}
+#reviewForm label{display:block;font-weight:600;margin:18px 0 7px}
+#reviewForm select,#reviewForm textarea{width:100%;resize:vertical}
+#reviewForm .row{margin-top:12px}
+#reviewForm .small{max-width:60%;margin-top:0}
+#healthState{margin:16px 0;color:var(--mint);font-weight:600}
+#driftMetrics .row{border-top:1px solid var(--line);padding:12px 0}
+#downloadCases{display:inline-block;margin:17px 0 6px}
+@media(max-width:950px){.govgrid{grid-template-columns:1fr;gap:0}}
+@media(max-width:630px){.views{gap:12px;font-size:12px}.govgrid .panel{padding:14px}#reviewForm .small{max-width:100%}.evidence strong{font-size:16px}}
 </style>
 </head>
 <body>
@@ -198,6 +227,7 @@ footer{display:flex;justify-content:space-between;gap:12px;margin-top:16px;color
 <nav class="views" aria-label="Vistas de análisis">
  <button id="viewCases" aria-pressed="true" aria-controls="investigation">Investigación</button>
  <button id="viewImpact" aria-pressed="false" aria-controls="impact">Impacto financiero</button>
+ <button id="viewReview" aria-pressed="false" aria-controls="governance">Revisión y modelo</button>
 </nav>
 <div id="investigation">
 <div class="title"><h1>Consola antifraude</h1><span class="chip"><svg class="ico"><use href="#lab"/></svg>Simulación · Datos sintéticos</span></div>
@@ -219,13 +249,14 @@ footer{display:flex;justify-content:space-between;gap:12px;margin-top:16px;color
 <div class="detail"><h3 id="rulesTitle">Reglas activadas</h3><div id="rules"></div></div>
 <div class="detail"><div class="row"><h3>Factores de riesgo</h3><span class="small">TreeSHAP</span></div><div id="factors"></div>
 <a id="ros" target="_blank" rel="noopener">Exportar Dossier ROS</a><a id="sar" download><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Descargar Expediente SAR (JSON)</a></div>
+<div class="detail"><h3>Dictamen del analista</h3><button id="caseLink">Revisar caso</button></div>
 </aside>
 </div>
 <section class="panel" id="activity">
 <div class="panelhead"><h2><svg class="ico"><use href="#list"/></svg>Registro de operaciones<span id="count" class="counter">0</span></h2><span class="small">Selecciona una fila para inspeccionar la decisión</span></div>
 <div class="scroll"><table><thead><tr><th>Hora simulada</th><th>Transacción</th><th>Origen → Destino</th><th>Monto</th><th>Score</th><th>Estado</th><th>Latencia</th></tr></thead><tbody id="rows"></tbody></table></div>
 </section>
-<footer><span id="model"></span><span>Montos en BOB · Hora local UTC−4 · v0.6.0</span></footer>
+<footer><span id="model"></span><span>Montos en BOB · Hora local UTC−4 · v0.7.0</span></footer>
 </div>
 <section id="impact" hidden aria-label="Simulador de Impacto Financiero / Shadow Replay">
  <div class="title"><div><h1>Simulador de Impacto Financiero</h1><p>Compara el fraude potencialmente evitable con el costo de intervenir.</p></div>
@@ -277,6 +308,50 @@ footer{display:flex;justify-content:space-between;gap:12px;margin-top:16px;color
      <p class="small" style="margin-top:12px">La protección potencial suma fraudes liquidados con recomendación de bloqueo o verificación. El ahorro aplica las eficacias indicadas y descuenta los costos. Las cifras son estimaciones del lote.</p>
     </div>
    </div>
+  </div>
+ </div>
+</section>
+<section id="governance" hidden>
+ <div class="title"><div><h1>Revisión de casos</h1><p>Consulta un expediente, contrasta la evidencia y registra el dictamen.</p></div><span class="chip" id="origin">Sin selección</span></div>
+ <div class="govgrid">
+  <section class="panel">
+   <h2>Expediente de investigación</h2>
+   <form id="lookup">
+    <input id="lookupId" maxlength="64" required pattern="[a-zA-Z0-9_\-]{1,64}" placeholder="ID de transacción del banco" aria-label="ID de transacción del banco" autocomplete="off">
+    <button type="submit" id="findBank">Consultar banco</button><button type="button" id="useDemo">Caso simulado</button>
+   </form>
+   <div id="caseFeedback" class="small" role="status"></div>
+   <div id="reviewDetail" hidden>
+    <div class="row"><b id="reviewId" class="mono"></b><span class="chip" id="reviewStatus"></span></div>
+    <div class="evidence"><div><h3>Importe</h3><strong id="reviewAmount"></strong></div><div><h3>Score</h3><strong id="reviewScore"></strong></div><div><h3>Recomendación</h3><strong id="reviewAction"></strong></div></div>
+    <div class="row"><a id="reviewRos" target="_blank" rel="noopener">Abrir dossier ROS ↗</a><span class="small" id="reviewMeta"></span></div>
+    <form id="reviewForm">
+     <label for="verdict">Dictamen del analista</label>
+     <select id="verdict" required>
+      <option value="under_review">En revisión</option>
+      <option value="confirmed_fraud">Fraude confirmado</option>
+      <option value="false_positive">Falso positivo</option>
+     </select>
+     <label for="auditNotes">Notas de auditoría</label>
+     <textarea id="auditNotes" required rows="4" maxlength="2000" placeholder="Describe las evidencias sin datos personales ni credenciales."></textarea>
+     <div class="row"><span class="small" id="labelInfo"></span><button id="saveReview">Guardar dictamen</button></div>
+    </form>
+   </div>
+  </section>
+  <div>
+   <section class="panel">
+    <div class="row"><h2>Estabilidad del modelo</h2><button id="refreshHealth" type="button">Actualizar</button></div>
+    <div id="healthState" role="status"></div>
+    <div id="driftMetrics"></div>
+    <p id="healthSample" class="small"></p>
+    <p class="small">El PSI compara pagos del banco con el entrenamiento. Un valor ≥ 0,20 activa una alerta. Las muestras pequeñas pueden generar señales inestables.</p>
+   </section>
+   <section class="panel">
+    <h2>Etiquetas verificadas</h2>
+    <p class="small">Solo se exportan casos del banco con dictamen cerrado. Al reabrir un expediente, su etiqueta sale del conjunto de entrenamiento.</p>
+    <a id="downloadCases" href="/v1/cases/export?limit=100" download>Descargar hasta 100 expedientes · JSON ↓</a>
+    <p class="small">Incluye notas y evidencia confidencial. Para continuar por lotes usa la API de exportación.</p>
+   </section>
   </div>
  </div>
 </section>
@@ -362,6 +437,13 @@ function inspect(op){
  v.log_odds_contribution.toFixed(2).replace('.',',')+'</span></div><div class="track"><i style="width:'+(100*v.log_odds_contribution/max)+'%"></i></div></div>').join('')+
  '<p class="small">'+(f.length?'Contribuciones positivas al score en log-odds.':op.settled?'Explicación disponible en el expediente SAR.':'Sin contribuciones positivas.')+'</p>';
  $('model').textContent='LightGBM · Modelo '+s.model_version+'  /  '+s.transaction_id;
+ $('caseLink').textContent='Revisar caso';
+ fetch('/ui/cases/'+encodeURIComponent(s.transaction_id)+'/review',{cache:'no-store'})
+ .then(r=>r.ok?r.json():null).then(record=>{
+   if(ops[selected]?.transfer.transaction_id!==s.transaction_id||!record)return;
+   const label={under_review:'En revisión',confirmed_fraud:'Fraude confirmado',false_positive:'Falso positivo'};
+   $('caseLink').textContent='Revisar caso · '+label[record.status];
+ }).catch(()=>{});
 }
 const graph=$('graph');
 const palette={blue:'#76aeff',gold:'#ffc06b',red:'#ff7886',mint:'#43dfbb'};
@@ -583,12 +665,101 @@ simulate('ring');
    finally{lock(false)}
  };
  $('example').onclick=()=>{file.value='';change();form.requestSubmit()};
- function switchView(replay){
-   $('investigation').hidden=replay;$('impact').hidden=!replay;
-   $('viewImpact').setAttribute('aria-pressed',String(replay));$('viewCases').setAttribute('aria-pressed',String(!replay));
-   if(replay&&!initialized){initialized=true;form.requestSubmit()}
+ const states={under_review:'En revisión',confirmed_fraud:'Fraude confirmado',false_positive:'Falso positivo'};
+ const decisions={allow:'Permitir',block:'Bloquear',challenge:'Verificar'};
+ let activeCase=null,query=0;
+ const feedback=msg=>put('caseFeedback',msg);
+ function displayReview(record){
+   activeCase.revision=record?.revision||0;
+   put('reviewStatus',states[record?.status]||'Sin dictamen');
+   put('reviewMeta',record?'Revisión '+record.revision+' · '+record.reviewed_at.slice(0,16).replace('T',' ')+' UTC−4':'Primera revisión');
+   $('verdict').value=record?.status||'under_review';
+   $('auditNotes').value=record?.notes||'';
+   $('reviewDetail').hidden=false;
+   $('saveReview').disabled=false;
+   if(activeCase.demo&&activeCase.id===ops[selected]?.transfer.transaction_id){
+      put('caseLink','Revisar caso · '+$('reviewStatus').textContent);
+   }
  }
- $('viewCases').onclick=()=>switchView(false);$('viewImpact').onclick=()=>switchView(true);
+ async function loadCase(id,demo){
+   const task=++query;
+   activeCase=null;$('reviewDetail').hidden=true;
+   put('origin',demo?'Simulación · Datos aislados':'Banco · Registro operativo');
+   if(!id){feedback('Selecciona una operación o consulta su ID.');return}
+   const url=(demo?'/ui':'/v1')+'/cases/'+encodeURIComponent(id);
+   feedback('Consultando expediente…');
+   try{
+     const review=await fetch(url+'/review',{cache:'no-store'});
+     if(!review.ok)throw Error(String(review.status));
+     const sar=await fetch(url+'/sar',{cache:'no-store'});
+     if(!sar.ok)throw Error(String(sar.status));
+     const evidence=await sar.json(),record=await review.json();
+     if(task!==query)return;
+     activeCase={url,id,demo};
+     put('reviewId',id);put('reviewAmount',money(evidence.transaction.amount_minor));
+     put('reviewScore',percent(evidence.score.model_score)+' %');put('reviewAction',decisions[evidence.score.recommendation]);
+     $('reviewRos').href=url+'/ros?format=html';
+     put('labelInfo',demo?'Práctica aislada. No genera etiquetas para el banco.':'El dictamen se guarda en el historial de auditoría del banco.');
+     feedback('');displayReview(record);
+   }catch(err){
+      if(task===query)feedback(err.message==='403'?'Se requiere una credencial de analista.':err.message==='404'?'No se encontró el caso.':'No se pudo consultar el expediente.');
+   }
+ }
+ $('reviewForm').onsubmit=async e=>{
+   e.preventDefault();
+   const target=activeCase;
+   if(!target)return;
+   const notes=$('auditNotes').value.trim();
+   if(!notes){feedback('Escribe una nota de auditoría.');return}
+   $('saveReview').disabled=true;feedback('Guardando…');
+   try{
+     const result=await fetch(target.url+'/review',{method:'POST',headers:{'Content-Type':'application/json'},
+       body:JSON.stringify({status:$('verdict').value,notes,expected_revision:target.revision})});
+     if(!result.ok)throw Error(String(result.status));
+     const record=await result.json();
+     if(activeCase===target){displayReview(record);feedback('Dictamen registrado.')}
+   }catch(err){
+     if(activeCase===target){
+       feedback(err.message==='409'?'Otra revisión modificó el expediente. Vuelve a consultarlo.':'No se pudo guardar. Comprueba el acceso y las notas.');
+       $('saveReview').disabled=err.message==='409';
+     }
+   }
+ };
+ async function health(){
+   $('refreshHealth').disabled=true;
+   $('driftMetrics').replaceChildren();put('healthSample','');put('healthState','Consultando…');
+   try{
+     const response=await fetch('/v1/model/health',{cache:'no-store'});
+     if(!response.ok)throw Error();
+     const data=await response.json();
+     const labels={baseline_missing:'Falta la línea base de entrenamiento',no_data:'Sin operaciones del banco',alert:'Alerta de deriva',stable:'Distribuciones estables'};
+     put('healthState',labels[data.status]);$('healthState').style.color=data.status==='alert'?'var(--amber)':'var(--mint)';
+     for(const [key,metric] of Object.entries(data.metrics)){
+       const row=document.createElement('div'),name=document.createElement('span'),value=document.createElement('b');
+       row.className='row';name.textContent=key==='amount_bob'?'PSI de importes':'PSI de scores';
+       value.textContent=metric.psi.toFixed(4).replace('.',',');
+       value.style.color=metric.psi>=data.threshold?'var(--amber)':'var(--mint)';
+       row.append(name,value);$('driftMetrics').append(row);
+     }
+     put('healthSample',data.sample_size+' operaciones recientes · '+data.training_size.toLocaleString('es-BO')+' de entrenamiento');
+   }catch{put('healthState','Monitor no disponible.')}
+   finally{$('refreshHealth').disabled=false}
+ }
+ $('refreshHealth').onclick=health;
+ $('lookup').onsubmit=e=>{e.preventDefault();loadCase($('lookupId').value.trim(),false)};
+ $('useDemo').onclick=()=>loadCase(ops[selected]?.transfer.transaction_id,true);
+ function switchView(view){
+   for(const [button,id] of [['viewCases','investigation'],['viewImpact','impact'],['viewReview','governance']]){
+     $(id).hidden=view!==id;$(button).setAttribute('aria-pressed',String(view===id));
+   }
+   if(view==='impact'&&!initialized){initialized=true;form.requestSubmit()}
+   if(view==='governance'){health();if(!activeCase)$('useDemo').click()}
+   if(view==='investigation')diagram();
+ }
+ $('caseLink').onclick=()=>{activeCase=null;switchView('governance');window.scrollTo(0,0)};
+ $('viewReview').onclick=()=>switchView('governance');
+ $('viewCases').onclick=()=>switchView('investigation');
+ $('viewImpact').onclick=()=>switchView('impact');
 })();
 </script>
 </body>

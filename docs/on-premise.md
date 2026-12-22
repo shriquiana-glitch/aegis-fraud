@@ -7,6 +7,9 @@ Deploy one isolated ledger and set of secrets per institution. The service expec
 | Credential | Allowed use |
 | --- | --- |
 | `AEGIS_API_KEY` | Score, settle ordinary approvals, read policy, investigate, run isolated replays, read shadow alerts and access the console |
+| `AEGIS_ANALYST_KEY` | Credential for one analyst alias selected by `AEGIS_ANALYST_USER`. Authorizes review, investigation, export and model health. |
+| `AEGIS_ANALYST_KEYS` | Optional JSON mapping of distinct analyst aliases to individual keys. Mount as a secret file for a team. |
+| `AEGIS_WEBHOOK_SECRET` | Independent HMAC secret for event delivery in addition to service authentication |
 | `AEGIS_ADMIN_KEY` | Read or replace policy only. Bind the operator alias with `AEGIS_ADMIN_USER` (default `risk_admin`) |
 | `AEGIS_STEP_UP_KEY` | Confirm challenged transfers with a unique bank-issued reference only |
 | `AEGIS_HASH_SALT` | Stable secret key for domain-separated HMAC-SHA256 tokens. Keep it independent of all service keys |
@@ -95,3 +98,14 @@ For a new pilot, export `AEGIS_MODE=shadow` before starting Compose. Use a separ
 3. Poll `GET /v1/shadow/alerts?after=0&limit=50`. Store the last processed sequence as a checkpoint. Sequences may have gaps. The maximum page size is 200. Use the transaction token for correlation inside a trusted environment. Never expose the HMAC secret to the browser.
 4. For labeled extracts use the [financial simulator](../README.md#financial-impact-simulator). Authorize file upload separately at the gateway, reject unexpected origins and disable request body logging and caching. Use pseudonymous identifiers and a representative observation period. Check rates by channel, institution, customer segment and calendar window.
 5. Before enforcement, review missed cases, false interventions, assumptions and local obligations with the bank. Provision an independent enforcement ledger, validate its history and policy, then switch routing under change control. Shadow approvals cannot be promoted into enforcement decisions by changing a flag.
+
+## Phase 7 migration and operations
+
+The service reads health and export pages from separate read-only snapshots on file-backed SQLite and PostgreSQL. Page size still affects CPU, memory and database load. Limit concurrent reporting requests at the gateway.
+
+1. Back up the database, model archive and HMAC key. Retain the original hash salt. The review encryption key is derived from it using a separate HMAC domain. Rotation requires a coordinated offline migration of tokens and encrypted notes.
+2. For existing Compose installations provision the two additional independent secret files `secrets/analyst_key` and `secrets/webhook_secret` before starting the new image. Keep existing files intact. Fresh installations use `deploy/init_secrets.py`. Use at least 32 random bytes encoded as hex per credential. For multiple operators mount a secret at `AEGIS_ANALYST_KEYS_FILE` with an alias-to-key JSON object and remove the shared analyst credential. No two aliases or purposes may reuse a key.
+3. Rebuild the image or train locally. New artifacts include PSI baselines and a new version identifier. Upgrade all replicas together. The application creates the inbox, review table, indexes and gold label view at startup. Restrict schema permissions to the pilot database. Back up the audit trail independently and monitor availability of the archive.
+4. Bind staff identities to analyst credentials at the gateway, restrict bulk download separately, enforce same-origin requests and disable sensitive path, header and body logging. Route simulation traffic with a service credential. Never deliver API keys to browser JavaScript. Protect notes and downloaded JSON as sensitive even when account identifiers are tokenized.
+5. Synchronize sender clocks and preserve signed request bytes. Poll delivery status, track the oldest pending sequence and reconcile late or conflicting records. Acknowledgement covers the SQL enqueue time. Database unavailability, contention or full capacity can delay admission. Use a bank-side outbox to keep the core independent of these delays. Drain the queue before switching model or policy because scoring applies the version active at processing time.
+6. Poll model health and route the warning to model governance. Inspect sample size and input completeness. Compare intervention and error rates with verified labels, record findings and require independent validation before promoting a replacement. Rehearse export load and choose conservative page sizes for dense settlement graphs.

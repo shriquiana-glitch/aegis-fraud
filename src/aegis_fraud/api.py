@@ -2,6 +2,7 @@
 
 import asyncio
 import gc
+import logging
 import os
 import sqlite3
 from collections.abc import AsyncIterator
@@ -18,8 +19,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .cases import attachment
 from .demo import Demo, dashboard
+from .drift import Health
 from .engine import DEFAULT_MODEL, Artifact, Engine
 from .features import OutOfOrder
+from .operations import BacklogFull, ExportPage, Operations, Receipt, Review, ReviewInput
 from .postgres import PostgresLedger
 from .roi import Assumptions, Impact, Simulator, read_batch
 from .ros import Export, dossier
@@ -36,6 +39,7 @@ from .schema import (
 )
 from .security import Access, Guard, secret
 from .store import AsyncLedger, Conflict, Store, UnknownTransfer
+from .webhook import Consumer, verify
 
 
 def deployment_mode() -> Mode:
@@ -52,10 +56,11 @@ def create_app(
 ) -> FastAPI:
     store: Store
     simulator: Simulator
+    consumer: Consumer
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        nonlocal store, simulator
+        nonlocal store, simulator, consumer
         config = access or Access.load()
         application.state.access = config
         mode = deployment_mode()
@@ -79,16 +84,18 @@ def create_app(
                     Path(folder) / "demo.sqlite3", Engine(artifact), config.tokens
                 )
                 application.state.demo = Demo(sandbox)
+                consumer = Consumer(store)
                 # Collect startup allocations before entering the request loop.
                 gc.collect()
                 try:
-                    yield
+                    async with consumer.active(bool(config.webhook)):
+                        yield
                 finally:
                     await sandbox.close()
         finally:
             await store.close()
 
-    app = FastAPI(title="Aegis-Fraud", version="0.6.0", lifespan=lifespan)
+    app = FastAPI(title="Aegis-Fraud", version="0.7.0", lifespan=lifespan)
     app.add_middleware(Guard)
     auth = Depends(APIKeyHeader(name="X-API-Key", auto_error=False))
     app.include_router(dashboard())
@@ -111,6 +118,88 @@ def create_app(
     @app.get("/v1/policy", dependencies=[auth])
     async def read_policy() -> PolicyVersion:
         return await store.policy()
+
+    @app.exception_handler(UnknownTransfer)
+    async def missing(_: Request, exc: UnknownTransfer) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @app.exception_handler(Conflict)
+    async def conflict(_: Request, exc: Conflict) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.get("/v1/model/health", dependencies=[auth])
+    async def health_report(response: Response) -> Health:
+        response.headers["Cache-Control"] = "no-store"
+        report = await store.snapshot(Operations.health)
+        if report.alerts:
+            logging.getLogger(__name__).warning(
+                "psi_alert model=%s n=%d metrics=%s threshold=%s",
+                report.model_version,
+                report.sample_size,
+                report.alerts,
+                report.threshold,
+            )
+        return report
+
+    @app.get("/v1/cases/export", dependencies=[auth])
+    async def export_cases(
+        request: Request,
+        response: Response,
+        after: int = Query(0, ge=0, le=2**63 - 1),
+        limit: int = Query(25, ge=1, le=100),
+        snapshot: int | None = Query(None, ge=0, le=2**63 - 1),
+    ) -> ExportPage:
+        if request.state.role not in ("analyst", "demo"):
+            raise HTTPException(403, "Analyst credential required")
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Disposition"] = 'attachment; filename="closed-cases.json"'
+        return await store.snapshot(lambda op: op.export(after, limit, snapshot))
+
+    def review_store(request: Request) -> Store:
+        if request.state.role not in ("analyst", "demo"):
+            raise HTTPException(403, "Analyst credential required")
+        if request.scope["route"].path.startswith("/ui/"):
+            demo: Demo = request.app.state.demo
+            return demo.store
+        return store
+
+    @app.get("/v1/cases/{transaction_id}/review", dependencies=[auth])
+    @app.get("/ui/cases/{transaction_id}/review", include_in_schema=False)
+    async def read_review(
+        transaction_id: Identifier, request: Request, response: Response
+    ) -> Review | None:
+        response.headers["Cache-Control"] = "no-store"
+        actor = request.state.analyst
+        return await review_store(request).operation(lambda op: op.review(transaction_id, actor))
+
+    @app.post("/v1/cases/{transaction_id}/review", dependencies=[auth])
+    @app.post("/ui/cases/{transaction_id}/review", include_in_schema=False)
+    async def review(
+        transaction_id: Identifier, change: ReviewInput, request: Request, response: Response
+    ) -> Review:
+        response.headers["Cache-Control"] = "no-store"
+        actor = request.state.analyst
+        result = await review_store(request).operation(
+            lambda op: op.review(transaction_id, actor, change)
+        )
+        assert result is not None
+        return result
+
+    @app.post("/v1/events/webhook", status_code=202, dependencies=[auth])
+    async def webhook(request: Request) -> Receipt:
+        """Sign the Unix timestamp, a dot and the exact JSON transfer bytes with HMAC-SHA256."""
+        transfer = await verify(request, request.app.state.access.webhook)
+        try:
+            receipt = await store.operation(lambda op: op.enqueue(transfer))
+        except BacklogFull as exc:
+            raise HTTPException(503, "Inbox full", headers={"Retry-After": "2"}) from exc
+        consumer.wake.set()
+        return receipt
+
+    @app.get("/v1/events/{transaction_id}", dependencies=[auth])
+    async def receipt(transaction_id: Identifier, response: Response) -> Receipt:
+        response.headers["Cache-Control"] = "no-store"
+        return await store.operation(lambda op: op.receipt(transaction_id))
 
     @app.post(
         "/v1/simulate/roi",

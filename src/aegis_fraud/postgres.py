@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from .database import Postgres
 from .engine import Engine
 from .features import OutOfOrder
+from .operations import Operations
 from .schema import (
     CaseReport,
     PolicyUpdate,
@@ -58,7 +59,8 @@ class PostgresLedger:
         def apply(connection: Connection) -> T:
             db = Postgres(connection)
             if self.journal is None:
-                for statement in TABLES.split(";"):
+                schema = TABLES.replace("CREATE VIEW IF NOT EXISTS", "CREATE OR REPLACE VIEW")
+                for statement in schema.split(";"):
                     if statement.strip():
                         db.execute(statement)
                 self.journal = Journal(db, self.engine, self.tokens)
@@ -98,3 +100,13 @@ class PostgresLedger:
 
     async def alerts(self, after: int, limit: int) -> list[ShadowAlert]:
         return await self._run(lambda j: j.alerts(after, limit))
+
+    async def snapshot[T](self, fn: Callable[[Operations], T]) -> T:
+        async with self.pool.begin() as conn:
+            await conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            return await conn.run_sync(
+                lambda db: fn(Operations(Postgres(db), self.engine, self.tokens))
+            )
+
+    async def operation[T](self, fn: Callable[[Operations], T]) -> T:
+        return await self._run(lambda journal: journal.operation(fn))

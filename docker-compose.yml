@@ -19,7 +19,7 @@ services:
       retries: 15
   api:
     build: .
-    image: aegis-fraud:0.6.0
+    image: aegis-fraud:0.7.0
     restart: unless-stopped
     user: "10001:10001"
     read_only: true
@@ -35,12 +35,15 @@ services:
         condition: service_healthy
     ports: ["127.0.0.1:8000:8000"]
     networks: [private, front]
-    secrets: [api_key, admin_key, step_up_key, hash_salt, pg_app]
+    secrets: [api_key, admin_key, step_up_key, hash_salt, pg_app, analyst_key, webhook_secret]
     environment:
       AEGIS_DATABASE_URL: postgresql://aegis_app@db:5432/aegis
       AEGIS_MODE: ${AEGIS_MODE:-enforce}
       AEGIS_PG_PASSWORD_FILE: /run/secrets/pg_app
       AEGIS_API_KEY_FILE: /run/secrets/api_key
+      AEGIS_ANALYST_KEY_FILE: /run/secrets/analyst_key
+      AEGIS_ANALYST_USER: ${AEGIS_ANALYST_USER:-risk_analyst}
+      AEGIS_WEBHOOK_SECRET_FILE: /run/secrets/webhook_secret
       AEGIS_ADMIN_KEY_FILE: /run/secrets/admin_key
       AEGIS_ADMIN_USER: ${AEGIS_ADMIN_USER:-risk_admin}
       AEGIS_STEP_UP_KEY_FILE: /run/secrets/step_up_key
@@ -53,6 +56,10 @@ networks:
 volumes:
   pgdata: {}
 secrets:
+  analyst_key:
+    file: ./secrets/analyst_key
+  webhook_secret:
+    file: ./secrets/webhook_secret
   pg_bootstrap:
     file: ./secrets/pg_bootstrap
   pg_app:

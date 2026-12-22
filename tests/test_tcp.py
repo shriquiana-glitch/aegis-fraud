@@ -1,4 +1,5 @@
 import hmac
+import json
 import os
 import socket
 import sqlite3
@@ -61,6 +62,171 @@ def live(model_path: Path, path: Path | None) -> Iterator[httpx.Client]:
 
 
 AT = "2025-01-01T10:00:00-04:00"
+
+
+ANALYST = "test-only-analyst-key-00000000000000000"
+ANALYST_HEADERS = {"X-API-Key": ANALYST}
+HOOK = "test-only-event-secret-0000000000000000"
+
+
+def signed(data: bytes, offset: int = 0) -> dict[str, str]:
+    stamp = str(int(time.time()) + offset)
+    mac = hmac.digest(HOOK.encode(), stamp.encode() + b"." + data, "sha256").hex()
+    return {
+        "X-Aegis-Timestamp": stamp,
+        "X-Aegis-Signature": "sha256=" + mac,
+        "Content-Type": "application/json",
+    }
+
+
+def await_receipt(client: httpx.Client, txid: str) -> str:
+    for _ in range(100):
+        state = client.get("/v1/events/" + txid).raise_for_status().json()["status"]
+        if state != "pending":
+            return str(state)
+        time.sleep(0.05)
+    pytest.fail("Inbox delivery did not complete")
+
+
+@pytest.mark.tcp
+def test_governance_webhook_and_privacy(
+    model_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "interop.db"
+    webhook = "/v1/events/webhook"
+    txid = "privateWebhookReference"
+    tx = payload(txid, "privateOrigin", "privateMerchant")
+    content = json.dumps(tx).encode()
+    monkeypatch.setenv("AEGIS_WEBHOOK_SECRET", HOOK)
+    with live(model_path, path) as client:
+        assert client.get("/v1/model/health").json()["status"] == "no_data"
+        valid = signed(content)
+        assert (
+            client.post(webhook, content=content, headers={**valid, "X-API-Key": "bad"}).status_code
+            == 401
+        )
+        for headers in [
+            {"Content-Type": "application/json"},
+            signed(content, 3010),
+            signed(content, -3010),
+            signed(content + b" "),
+        ]:
+            assert client.post(webhook, content=content, headers=headers).status_code == 401
+        assert client.post(webhook, content=b"{}", headers=signed(b"{}")).status_code == 422
+        assert client.get("/v1/events/" + txid).status_code == 404
+
+        def deliver(_: int) -> int:
+            r = client.post(webhook, content=content, headers=valid)
+            assert r.status_code == 202
+            return int(r.json()["sequence"])
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            assert list(pool.map(deliver, range(8))) == [1] * 8
+        assert await_receipt(client, txid) == "scored"
+        changed = json.dumps({**tx, "amount_minor": 600}).encode()
+        assert client.post(webhook, content=changed, headers=signed(changed)).status_code == 409
+        assert client.post("/v1/score", json=tx).raise_for_status().json()["transaction_id"] == txid
+        late = json.dumps(
+            {**tx, "transaction_id": "late7", "timestamp": "2024-01-01T00:00:00Z"}
+        ).encode()
+        assert client.post(webhook, content=late, headers=signed(late)).status_code == 202
+        assert await_receipt(client, "late7") == "late"
+        report = client.get("/v1/model/health").raise_for_status().json()
+        assert report["sample_size"] == 1 and report["status"] == "alert"
+        assert set(report["alerts"]) == {"amount_bob", "model_score"}
+        assert report["metrics"]["amount_bob"]["psi"] >= 0.20
+        assert client.get("/v1/cases/late7/sar").status_code == 404
+    with live(model_path, path) as client:
+        assert (
+            client.post(webhook, content=content, headers=signed(content)).json()["status"]
+            == "scored"
+        )
+        assert client.get("/v1/model/health").json() == report
+    db = sqlite3.connect(path)
+    try:
+        assert db.execute("SELECT COUNT(*) FROM events").fetchone() == (1,)
+        dump = "".join(db.iterdump())
+        assert all(k not in dump for k in [txid, "privateOrigin", "privateMerchant", HOOK])
+    finally:
+        db.close()
+
+
+@pytest.mark.tcp
+def test_analyst_feedback(
+    model_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "feedback.db"
+    monkeypatch.setenv("AEGIS_ANALYST_KEY", ANALYST)
+    monkeypatch.setenv("AEGIS_ANALYST_USER", "reviewerPrivate")
+    export = "/v1/cases/export"
+    route = "/v1/cases/caseA/review"
+    start = {"status": "under_review", "notes": "privateEvidence7", "expected_revision": 0}
+    with live(model_path, path) as client:
+        assert client.post("/v1/events/webhook", json={}).status_code == 503
+        for endpoint in (route, export):
+            assert client.get(endpoint).status_code == 403
+        assert client.post(route, json=start).status_code == 403
+        assert client.post(route, json=start, headers=ANALYST_HEADERS).status_code == 404
+        assert (
+            client.post(
+                "/v1/score", json=payload("a", "x", "y"), headers=ANALYST_HEADERS
+            ).status_code
+            == 403
+        )
+        for name in ("caseA", "caseB"):
+            client.post("/v1/score", json=payload(name, "member", "merchant")).raise_for_status()
+        client.headers.update(ANALYST_HEADERS)
+        assert client.get(route).json() is None
+        for extra in [{"notes": "   "}, {"status": "approved"}, {"analyst": "forged"}]:
+            assert client.post(route, json={**start, **extra}).status_code == 422
+        first = client.post(route, json=start).raise_for_status().json()
+        assert first["revision"] == 1 and first["analyst_token"] == TOKENS.digest(
+            "analyst", "reviewerPrivate"
+        )
+        assert first["reviewed_at"].endswith("-04:00")
+        assert client.post(route, json=start).json() == first
+        assert client.get(export).json()["cases"] == []
+        closed = {**start, "status": "confirmed_fraud", "expected_revision": 1}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses = list(
+                pool.map(
+                    lambda n: client.post(route, json={**closed, "notes": str(n)}).status_code,
+                    [1, 2],
+                )
+            )
+        assert sorted(statuses) == [200, 409]
+        assert client.get(route).json()["revision"] == 2
+        other = route.replace("caseA", "caseB")
+        client.post(other, json={**start, "status": "false_positive"}).raise_for_status()
+        writer = sqlite3.connect(path)
+        try:
+            writer.execute("BEGIN IMMEDIATE")
+            page = client.get(export + "?limit=1").raise_for_status()
+            assert client.get("/v1/model/health").status_code == 200
+        finally:
+            writer.close()
+        assert "attachment" in page.headers["content-disposition"] and "caseA" not in page.text
+        item = page.json()["cases"][0]
+        assert item["is_fraud"] and item["case"]["feature_values"]["amount_bob"] == 15
+        assert item["case"]["transaction"]["transaction_id"] == TOKENS.digest(
+            "transaction", "caseA"
+        )
+        client.post(other, json={**start, "expected_revision": 1}).raise_for_status()
+        params = {"after": page.json()["next_after"], "snapshot": page.json()["snapshot"]}
+        old = client.get(export, params=params).raise_for_status().json()
+        assert old["next_after"] is None and not old["cases"][0]["is_fraud"]
+        assert len(client.get(export).json()["cases"]) == 1
+    with live(model_path, path) as client:
+        assert client.get(route, headers=ANALYST_HEADERS).json()["status"] == "confirmed_fraud"
+        assert client.get(other, headers=ANALYST_HEADERS).json()["status"] == "under_review"
+    db = sqlite3.connect(path)
+    try:
+        assert db.execute("SELECT COUNT(*) FROM reviews").fetchone() == (4,)
+        assert db.execute("SELECT is_fraud FROM gold_labels").fetchall() == [(1,)]
+        dump = "".join(db.iterdump())
+        assert "privateEvidence7" not in dump and "reviewerPrivate" not in dump
+    finally:
+        db.close()
 
 
 def configure_pilot(client: httpx.Client, **changes: object) -> None:
@@ -418,6 +584,8 @@ def test_control_plane_and_step_up(
     backend: str, model_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path: Path | None = tmp_path / "private.db"
+    monkeypatch.setenv("AEGIS_ANALYST_KEYS", json.dumps({"reviewer": ANALYST}))
+    monkeypatch.setenv("AEGIS_WEBHOOK_SECRET", HOOK)
     if backend == "postgres":
         dsn = os.getenv("AEGIS_TEST_POSTGRES")
         if not dsn:
@@ -509,6 +677,20 @@ def test_control_plane_and_step_up(
     with live(model_path, path) as client:
         assert client.get(route).json() == ros
         assert client.get("/v1/policy").json()["version"] == 3
+        data = json.dumps(
+            {**body, "transaction_id": "async-transfer", "timestamp": "2025-01-01T10:04:00-04:00"}
+        ).encode()
+        client.post("/v1/events/webhook", content=data, headers=signed(data)).raise_for_status()
+        assert await_receipt(client, "async-transfer") == "scored"
+        assert client.get("/v1/model/health").json()["sample_size"] == 4
+        verdict = {"status": "false_positive", "notes": "Evidence checked by team"}
+        report = client.post("/v1/cases/later/review", json=verdict, headers=ANALYST_HEADERS)
+        assert report.raise_for_status().json()["analyst_token"] == TOKENS.digest(
+            "analyst", "reviewer"
+        )
+        batch = client.get("/v1/cases/export", headers=ANALYST_HEADERS).raise_for_status().json()
+        assert len(batch["cases"]) == 1 and not batch["cases"][0]["is_fraud"]
+        assert batch["cases"][0]["case"]["score"]["decision"] == "block"
     if path is not None:
         db = sqlite3.connect(path)
         try:

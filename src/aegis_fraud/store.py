@@ -4,9 +4,9 @@ import asyncio
 import json
 import sqlite3
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
@@ -16,6 +16,10 @@ from .cases import reconstruct
 from .database import ConnectionType
 from .engine import Engine
 from .features import LOCAL, Features, History, OutOfOrder
+from .operations import TABLES as OPERATIONS_TABLES
+from .operations import Conflict as Conflict
+from .operations import Operations
+from .operations import UnknownTransfer as UnknownTransfer
 from .schema import (
     CaseReport,
     PolicyUpdate,
@@ -27,21 +31,13 @@ from .schema import (
 )
 from .security import Tokens
 
-
-class Conflict(ValueError):
-    pass
-
-
-class UnknownTransfer(LookupError):
-    pass
-
-
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=FULL;
 PRAGMA wal_autocheckpoint=4096;
 """
-TABLES = """
+TABLES = (
+    """
 CREATE TABLE IF NOT EXISTS events (
     seq BIGINT PRIMARY KEY,
     txid TEXT NOT NULL,
@@ -65,6 +61,8 @@ CREATE TABLE IF NOT EXISTS policy_audit(
 CREATE TABLE IF NOT EXISTS attestations(reference TEXT PRIMARY KEY,txid TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS shadow_alerts(seq BIGINT PRIMARY KEY, alert TEXT NOT NULL);
 """
+    + OPERATIONS_TABLES
+)
 
 
 class Journal[DB: ConnectionType]:
@@ -196,96 +194,104 @@ class Journal[DB: ConnectionType]:
     def score_batch(self, requests: list[Transfer]) -> list[Score | Conflict | OutOfOrder]:
         # The private projection is inaccessible to readers until commit. A failed
         # write discards it and the next transaction replays the committed log.
-        raw = requests
-        requests = [self.tokens.transfer(tx) for tx in raw]
+        with self._transaction():
+            return self._score_tokens([self.tokens.transfer(tx) for tx in requests], requests)
+
+    def operation[T](self, fn: Callable[[Operations], T]) -> T:
+        with self._transaction():
+            return fn(Operations(self.db, self.engine, self.tokens, self._score_tokens))
+
+    def _score_tokens(
+        self, requests: list[Transfer], raw: list[Transfer] | None = None
+    ) -> list[Score | Conflict | OutOfOrder]:
+        """Shared atomic scoring path. Inbox transfers are already pseudonymized."""
         matches = []
         local_risk = []
         pending: dict[str, tuple[Transfer, int]] = {}
         items: list[tuple[Transfer, Features]] = []
         results: list[int | Score | Conflict | OutOfOrder] = []
-        with self._transaction():
-            keys = [t.transaction_id for t in requests]
-            placeholders = ",".join("?" for _ in keys)
-            existing = {
-                key: (payload, result)
-                for key, payload, result in self.db.execute(
-                    "SELECT txid,transfer,result FROM events WHERE kind='score' "
-                    f"AND txid IN ({placeholders})",
-                    keys,
+        keys = [t.transaction_id for t in requests]
+        placeholders = ",".join("?" for _ in keys)
+        existing = {
+            key: (payload, result)
+            for key, payload, result in self.db.execute(
+                "SELECT txid,transfer,result FROM events WHERE kind='score' "
+                f"AND txid IN ({placeholders})",
+                keys,
+            )
+        }
+        for tx in requests:
+            try:
+                local = pending.get(tx.transaction_id)
+                if local:
+                    if local[0] != tx:
+                        raise Conflict("Transaction ID already used with different fields")
+                    results.append(local[1])
+                    continue
+                previous = existing.get(tx.transaction_id)
+                if previous:
+                    if Transfer.model_validate_json(previous[0]) != tx:
+                        raise Conflict("Transaction ID already used with different fields")
+                    results.append(Score.model_validate_json(previous[1]))
+                    continue
+                row = self.history.read(tx)
+                local_risk.append(assess(tx, row, self.engine.policy, self.history))
+                matches.append(self.history.policy_rules(tx, row, self.engine.policy))
+                self.history.attempt(tx)
+                pending[tx.transaction_id] = (tx, len(items))
+                results.append(len(items))
+                items.append((tx, row))
+            except (Conflict, OutOfOrder) as exc:
+                results.append(exc)
+        decisions = self.engine.batch(items, matches, local_risk)
+        if items:
+            values = ",".join(["(?,?,'score',?,?)"] * len(items))
+            evidence = ",".join(["(?,?)"] * len(items))
+            args: list[str | int] = []
+            snapshots: list[str | int] = []
+            for (tx, row), decision in zip(items, decisions, strict=True):
+                self.cursor += 1
+                args.extend(
+                    [
+                        self.cursor,
+                        tx.transaction_id,
+                        tx.model_dump_json(),
+                        decision.model_dump_json(),
+                    ]
                 )
-            }
-            for tx in requests:
-                try:
-                    local = pending.get(tx.transaction_id)
-                    if local:
-                        if local[0] != tx:
-                            raise Conflict("Transaction ID already used with different fields")
-                        results.append(local[1])
-                        continue
-                    previous = existing.get(tx.transaction_id)
-                    if previous:
-                        if Transfer.model_validate_json(previous[0]) != tx:
-                            raise Conflict("Transaction ID already used with different fields")
-                        results.append(Score.model_validate_json(previous[1]))
-                        continue
-                    row = self.history.read(tx)
-                    local_risk.append(assess(tx, row, self.engine.policy, self.history))
-                    matches.append(self.history.policy_rules(tx, row, self.engine.policy))
-                    self.history.attempt(tx)
-                    pending[tx.transaction_id] = (tx, len(items))
-                    results.append(len(items))
-                    items.append((tx, row))
-                except (Conflict, OutOfOrder) as exc:
-                    results.append(exc)
-            decisions = self.engine.batch(items, matches, local_risk)
-            if items:
-                values = ",".join(["(?,?,'score',?,?)"] * len(items))
-                evidence = ",".join(["(?,?)"] * len(items))
-                args: list[str | int] = []
-                snapshots: list[str | int] = []
-                for (tx, row), decision in zip(items, decisions, strict=True):
-                    self.cursor += 1
-                    args.extend(
-                        [
-                            self.cursor,
-                            tx.transaction_id,
-                            tx.model_dump_json(),
-                            decision.model_dump_json(),
-                        ]
+                snapshots.extend([self.cursor, json.dumps(row)])
+                if decision.mode == "shadow" and decision.recommendation != "allow":
+                    alert = ShadowAlert(
+                        sequence=self.cursor,
+                        transaction_token=tx.transaction_id,
+                        timestamp=tx.timestamp,
+                        recommendation=decision.recommendation,
+                        model_score=decision.model_score,
+                        policy_version=decision.policy_version,
+                        signals=sorted(
+                            {
+                                r.code
+                                for r in decision.triggered_rules
+                                + decision.challenge_reasons
+                                + decision.bolivia.signals
+                            }
+                            | (
+                                {"model_threshold"}
+                                if decision.model_score >= decision.threshold
+                                else set()
+                            )
+                        ),
                     )
-                    snapshots.extend([self.cursor, json.dumps(row)])
-                    if decision.mode == "shadow" and decision.recommendation != "allow":
-                        alert = ShadowAlert(
-                            sequence=self.cursor,
-                            transaction_token=tx.transaction_id,
-                            timestamp=tx.timestamp,
-                            recommendation=decision.recommendation,
-                            model_score=decision.model_score,
-                            policy_version=decision.policy_version,
-                            signals=sorted(
-                                {
-                                    r.code
-                                    for r in decision.triggered_rules
-                                    + decision.challenge_reasons
-                                    + decision.bolivia.signals
-                                }
-                                | (
-                                    {"model_threshold"}
-                                    if decision.model_score >= decision.threshold
-                                    else set()
-                                )
-                            ),
-                        )
-                        self.db.execute(
-                            "INSERT INTO shadow_alerts VALUES (?,?)",
-                            (self.cursor, alert.model_dump_json()),
-                        )
-                self.db.execute(
-                    "INSERT INTO events(seq,txid,kind,transfer,result) VALUES " + values, args
-                )
-                self.db.execute("INSERT INTO evidence VALUES " + evidence, snapshots)
+                    self.db.execute(
+                        "INSERT INTO shadow_alerts VALUES (?,?)",
+                        (self.cursor, alert.model_dump_json()),
+                    )
+            self.db.execute(
+                "INSERT INTO events(seq,txid,kind,transfer,result) VALUES " + values, args
+            )
+            self.db.execute("INSERT INTO evidence VALUES " + evidence, snapshots)
         resolved: list[Score | Conflict | OutOfOrder] = []
-        for tx, item in zip(raw, results, strict=True):
+        for tx, item in zip(raw if raw is not None else requests, results, strict=True):
             value = decisions[item] if isinstance(item, int) else item
             if isinstance(value, Score):
                 value = value.model_copy(update={"transaction_id": tx.transaction_id})
@@ -345,6 +351,7 @@ class Journal[DB: ConnectionType]:
 
 class Ledger(Journal[sqlite3.Connection]):
     def __init__(self, path: Path, engine: Engine, tokens: Tokens) -> None:
+        self.read_uri = None if str(path) == ":memory:" else path.resolve().as_uri() + "?mode=ro"
         path.parent.mkdir(parents=True, exist_ok=True)
         super().__init__(sqlite3.connect(path, isolation_level=None, timeout=5), engine, tokens)
         try:
@@ -364,6 +371,8 @@ class Ledger(Journal[sqlite3.Connection]):
 
 
 class Store(Protocol):
+    async def snapshot[T](self, fn: Callable[[Operations], T]) -> T: ...
+    async def operation[T](self, fn: Callable[[Operations], T]) -> T: ...
     async def alerts(self, after: int, limit: int) -> list[ShadowAlert]: ...
     async def score(self, tx: Transfer) -> Score: ...
     async def settle(self, event: Settlement) -> Settlement: ...
@@ -437,6 +446,25 @@ class AsyncLedger:
         return await asyncio.get_running_loop().run_in_executor(
             self.worker, self.ledger.alerts, after, limit
         )
+
+    async def operation[T](self, fn: Callable[[Operations], T]) -> T:
+        return await asyncio.get_running_loop().run_in_executor(
+            self.worker, self.ledger.operation, fn
+        )
+
+    async def snapshot[T](self, fn: Callable[[Operations], T]) -> T:
+        uri = self.ledger.read_uri
+        if uri is None:
+            return await self.operation(fn)
+
+        def read() -> T:
+            # Keep reporting off the scoring worker and its native LightGBM predictor.
+            with closing(sqlite3.connect(uri, uri=True)) as connection:
+                connection.execute("BEGIN")
+                evaluator = Engine(self.ledger.engine.artifact)
+                return fn(Operations(connection, evaluator, self.ledger.tokens))
+
+        return await asyncio.to_thread(read)
 
     async def close(self) -> None:
         if self.draining:

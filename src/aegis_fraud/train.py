@@ -19,6 +19,7 @@ from sklearn.metrics import (
 )
 
 from .bolivia import assess
+from .drift import Baseline, Distribution
 from .engine import DEFAULT_MODEL, Artifact
 from .features import Features, History
 from .schema import LocalRisk, Policy
@@ -139,7 +140,11 @@ def train(output: Path, seed: int = 42, days: int = 40, daily: int = 1500) -> di
         num_boost_round=90,
     )
     threshold = choose_threshold(model, history, events[a:b])
-    artifact = Artifact(threshold=threshold, model=model.model_to_string())
+    baseline = Baseline(
+        amount_bob=Distribution.fit(r.amount_bob for r in rows),
+        model_score=Distribution.fit(np.asarray(model.predict(x, num_threads=1)).tolist()),
+    )
+    artifact = Artifact(threshold=threshold, model=model.model_to_string(), baseline=baseline)
     _, validation, validation_scenarios = replay(model, history, events[a:b], threshold)
     audit: Counter[str] = Counter()
     observed: list[Features] = []
@@ -170,6 +175,7 @@ def train(output: Path, seed: int = 42, days: int = 40, daily: int = 1500) -> di
     precision, recall, _ = precision_recall_curve(test, scores)
     report: dict[str, object] = {
         "version": artifact.version,
+        "baseline": baseline.model_dump(),
         "seed": seed,
         "days": days,
         "daily": daily,

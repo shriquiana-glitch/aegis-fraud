@@ -1,0 +1,182 @@
+{
+  "version": "1a6da765e4419c82",
+  "baseline": {
+    "amount_bob": {
+      "cuts": [
+        15.52,
+        26.7,
+        39.29,
+        55.11,
+        75.41,
+        104.04,
+        145.58,
+        213.57,
+        376.08
+      ],
+      "counts": [
+        4394,
+        4396,
+        4398,
+        4394,
+        4399,
+        4397,
+        4396,
+        4397,
+        4395,
+        4398
+      ]
+    },
+    "model_score": {
+      "cuts": [
+        0.00024951563135345596,
+        0.0002591317359358158,
+        0.00028034838620636065,
+        0.0003659387912605805,
+        0.0005858935729505197,
+        0.0011903041083995048,
+        0.0026592901659250896,
+        0.004798456208529025,
+        0.009992137346590211
+      ],
+      "counts": [
+        4271,
+        2994,
+        5920,
+        2175,
+        6586,
+        4418,
+        4410,
+        4397,
+        4396,
+        4397
+      ]
+    }
+  },
+  "seed": 42,
+  "days": 40,
+  "daily": 1500,
+  "counts": {
+    "train": 43964,
+    "validation": 6268,
+    "test": 12570
+  },
+  "threshold": 0.45,
+  "policy": {
+    "qr_daily_limit_bob": null,
+    "probing_window_seconds": 600,
+    "bonus_dates": [],
+    "aguinaldo_days": [
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+    ],
+    "block_threshold": 0.45,
+    "challenge_threshold": 0.35,
+    "velocity_window_seconds": 120,
+    "velocity_limit": 4,
+    "smurfing_max_bob": "250",
+    "smurfing_total_bob": "500",
+    "smurfing_min_senders": 5,
+    "drain_threshold": 0.8
+  },
+  "actions": {
+    "account_takeover": {
+      "block": 49,
+      "challenge": 2,
+      "allow": 4,
+      "intervention_rate": 0.9272727272727272
+    },
+    "legitimate": {
+      "block": 31,
+      "challenge": 266,
+      "allow": 11934,
+      "intervention_rate": 0.024282560706401765
+    },
+    "mule": {
+      "block": 30,
+      "challenge": 0,
+      "allow": 0,
+      "intervention_rate": 1.0
+    },
+    "smishing": {
+      "block": 50,
+      "challenge": 9,
+      "allow": 25,
+      "intervention_rate": 0.7023809523809523
+    },
+    "smurfing": {
+      "block": 144,
+      "challenge": 9,
+      "allow": 17,
+      "intervention_rate": 0.9
+    }
+  },
+  "local_signals": {},
+  "validation": {
+    "precision": 0.8807947019867549,
+    "recall": 0.8471337579617835,
+    "confusion_matrix": [
+      [
+        6093,
+        18
+      ],
+      [
+        24,
+        133
+      ]
+    ]
+  },
+  "mule_settlement_audit": {
+    "one_or_two_sources": 20,
+    "one_or_two_sources_blocked": 20,
+    "suppressed_unfunded": 18,
+    "fan_in": 10,
+    "fan_in_blocked": 10
+  },
+  "test_scenarios": {
+    "legitimate": 12231,
+    "account_takeover": 55,
+    "smishing": 84,
+    "mule": 30,
+    "smurfing": 170
+  },
+  "model": {
+    "precision": 0.9212328767123288,
+    "recall": 0.7935103244837758,
+    "confusion_matrix": [
+      [
+        12208,
+        23
+      ],
+      [
+        70,
+        269
+      ]
+    ],
+    "pr_auc_trapezoidal": 0.9028460833600336,
+    "average_precision": 0.9029382860268661
+  },
+  "hybrid": {
+    "precision": 0.8980263157894737,
+    "recall": 0.8053097345132744,
+    "confusion_matrix": [
+      [
+        12200,
+        31
+      ],
+      [
+        66,
+        273
+      ]
+    ]
+  },
+  "hybrid_recall_by_scenario": {
+    "account_takeover": 0.8909090909090909,
+    "mule": 1.0,
+    "smishing": 0.5952380952380952,
+    "smurfing": 0.8470588235294118
+  }
+}

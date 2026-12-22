@@ -10,7 +10,7 @@
 
 **A private pilot for banks, credit unions and payment processors in Bolivia and Latin America.** Aegis-Fraud combines LightGBM, behavioral rules and a time-ordered NetworkX graph. An analyst can trace a transfer across accounts, inspect the model's strongest risk signals and verify that a retry preserves the original decision.
 
-[Quickstart](#quickstart) · [Bolivia and shadow mode](#bolivia-qr-intelligence-and-shadow-mode) · [ROI simulator](#financial-impact-simulator) · [Bank integration](#bank-integration-and-on-premise-deployment) · [Sample ROS](docs/ros-demo.pdf) · [Investigation console](#investigation-console) · [Architecture](#architecture) · [Model evaluation](#model-evaluation) · [Concurrent load test](#concurrent-load-test) · [API contract](#api-contract)
+[Quickstart](#quickstart) · [Analyst governance](#analyst-decisions-and-model-governance) · [PSI](#psi-monitoring) · [Signed events](#signed-legacy-event-feed) · [Bolivia and shadow mode](#bolivia-qr-intelligence-and-shadow-mode) · [ROI simulator](#financial-impact-simulator) · [Bank integration](#bank-integration-and-on-premise-deployment) · [Sample ROS](docs/ros-demo.pdf) · [Investigation console](#investigation-console) · [Architecture](#architecture) · [Model evaluation](#model-evaluation) · [Concurrent load test](#concurrent-load-test) · [API contract](#api-contract)
 
 ![Spanish-language Aegis-Fraud console showing four simulated victims, two mule accounts and a blocked cash-out](docs/dashboard.png)
 
@@ -28,7 +28,83 @@ uv run --locked aegis-demo
 
 The demo binds only to loopback. It uses temporary, isolated SQLite databases and a fresh random HMAC key. It discards all demo data on shutdown. Open **[the investigation console](http://127.0.0.1:8000/ui)** or [Swagger UI](http://127.0.0.1:8000/docs). The local console includes its HTML, CSS, JavaScript and SVG assets. It needs no Node.js, CDN or external API.
 
-Training creates `artifacts/model.json` and `artifacts/metrics.json`. Startup checks the feature schema. Retrain when upgrading from an earlier phase. Phase 4 adds three model inputs. Load trusted model artifacts only. On Windows, a slow workspace drive can be avoided for dependency installation by setting `$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:TEMP 'aegis-fraud-312'` in PowerShell before running uv.
+Use a fresh environment or stop an older demo before upgrading its installed executable. Training creates `artifacts/model.json` and `artifacts/metrics.json`. Startup checks the feature schema. Retrain when upgrading from an earlier phase. Phase 4 adds three model inputs. Load trusted model artifacts only. On Windows, a slow workspace drive can be avoided for dependency installation by setting `$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:TEMP 'aegis-fraud-312'` in PowerShell before running uv.
+
+## Analyst decisions and model governance
+
+Open **Revisión y modelo** on [the console](http://127.0.0.1:8000/ui). **Caso simulado** is a disposable practice workflow. **Consultar banco** retrieves an operational case using its original transaction ID. Analysts see the amount, recommendation, model score, ROS link, notes and current revision. The image below uses deliberately concentrated synthetic payments to demonstrate an alert.
+
+![Spanish analyst console with a closed review and two PSI alerts on synthetic data](docs/governance.png)
+
+### Review and supervised feedback
+
+Authenticate with a dedicated analyst key. The server binds each credential to a named alias, rejects a caller-supplied identity and stores a pseudonymous analyst token. An analyst can investigate and annotate cases. Payment authorization and policy administration require separate credentials. The disposable loopback demo uses a local demonstration identity.
+
+```sh
+curl --fail -H "X-API-Key: $AEGIS_ANALYST_KEY" \
+  http://127.0.0.1:8000/v1/cases/tx-001/review
+
+curl --fail -H "X-API-Key: $AEGIS_ANALYST_KEY" -H 'Content-Type: application/json' \
+  -d '{"status":"under_review","notes":"Awaiting independent confirmation","expected_revision":0}' \
+  http://127.0.0.1:8000/v1/cases/tx-001/review
+```
+
+A scored case initially returns JSON `null` at revision zero. An unknown ID returns 404. Every change appends a timestamped revision in Bolivia time. Supply the last read revision when editing or reopening a case. Conflicting edits return 409. An identical retry of the current verdict by the same analyst returns the existing record. Notes are required, capped at 2,000 characters and encrypted at rest using AES-GCM with a purpose-specific key. Keep personal data and credentials out of notes.
+
+| Current status | Review state | SQL view `gold_labels` |
+| --- | --- | --- |
+| `under_review` | Pending or reopened | Excluded |
+| `confirmed_fraud` | Closed | Positive label (1) |
+| `false_positive` | Closed | Negative label (0) |
+
+The view joins the latest closed verdict to its original decision-time feature vector in `Features._fields` order. It excludes notes, pending cases and demonstration data from the operational training set. Historical decisions, balances and graph edges stay unchanged. Review selection bias, label quality and chronological holdouts before approving retraining. The service never deploys a model from analyst feedback automatically.
+
+**Bulk export** uses `GET /v1/cases/export?limit=25&after=0` with the analyst credential. The JSON attachment includes closed verdicts, decrypted notes, pseudonymous identifiers, policy, features, TreeSHAP and the decision-time settlement subgraph. Keep the returned `snapshot` on subsequent calls, set `after` to `next_after` and stop when it is null. Each page contains up to 100 cases. A new snapshot reflects corrections and reopened cases. Store exports only in approved locations.
+
+### PSI monitoring
+
+`GET /v1/model/health` compares BOB amounts and LightGBM probabilities from the active model within the latest 1,000 operational scoring events against [43,964 chronological training rows](docs/metrics-phase7.json). Training freezes decile cuts and counts before validation or testing contributes any observations to the baseline. Tied values share a bin. Retries, settlements, console scenarios and ROI replays contribute no observations. Older artifacts return `baseline_missing`. Train a new artifact with `uv run --locked aegis-train` to enable monitoring. An empty window returns `no_data`.
+
+For training proportions p and recent proportions q, PSI is the sum of (q − p) × ln(q / p) across bins. Both histograms use a proportion floor of 0.000001 and renormalization. The endpoint returns bin boundaries, counts, sample sizes, model version and metric-level alerts. Each poll with **PSI ≥ 0.20** on either metric returns `status=alert` and emits a `psi_alert` warning. Schedule polling at the bank gateway. Check sample size, seasonal effects and input quality before escalating. PSI measures distribution changes. Assess actual predictive performance separately using verified outcomes.
+
+The 0.20 threshold is the pilot's governance policy. The [Federal Reserve's SR 26-2](https://www.federalreserve.gov/supervisionreg/srletters/sr2602.htm) superseded SR 11-7 on April 17, 2026. The guidance describes risk-based monitoring. This implementation makes no claim of regulatory certification or a mandatory PSI cutoff in Bolivia.
+
+### Signed legacy event feed
+
+Use `POST /v1/events/webhook` with the service key and an independent `AEGIS_WEBHOOK_SECRET`. Send one score-compatible JSON transfer per request (maximum 16 KiB). The signature covers the ASCII Unix timestamp in seconds, one period and the exact body bytes. The signature header uses lowercase hex with the `sha256=` prefix. Duplicate signature or timestamp headers and clock skew over 300 seconds are rejected. Configure the bank sender to sign each retry with a fresh timestamp and preserve the transaction ID.
+
+```python
+import hmac
+import os
+import time
+from pathlib import Path
+
+import httpx
+
+body = Path("transfer.json").read_bytes()
+stamp = str(int(time.time()))
+signature = hmac.digest(
+    os.environ["AEGIS_WEBHOOK_SECRET"].encode(),
+    stamp.encode() + b"." + body,
+    "sha256",
+).hex()
+response = httpx.post(
+    "http://127.0.0.1:8000/v1/events/webhook",
+    content=body,
+    headers={
+        "Content-Type": "application/json",
+        "X-API-Key": os.environ["AEGIS_API_KEY"],
+        "X-Aegis-Timestamp": stamp,
+        "X-Aegis-Signature": "sha256=" + signature,
+    },
+    timeout=5,
+)
+print(response.raise_for_status().json())
+```
+
+HTTP 202 acknowledges durable admission to a pseudonymous SQL inbox. The background consumer handles up to 16 pending attempts per transaction and resumes committed work after restarts. Scoring and receipt updates commit together. Identical deliveries reuse the receipt. Changed fields for an existing ID return 409. A full inbox (10,000 pending) returns 503 with `Retry-After`. Without a signing secret delivery is disabled.
+
+Poll `GET /v1/events/{transaction_id}` for `pending`, `scored`, `late` or `conflict`. Inspect the SAR for a scored event. Reconcile terminal exceptions with the upstream system. The webhook never posts funds. Keep events in order across all feeds and wait for scoring before forwarding settlements or later synchronous operations. Use the synchronous scoring route for decisions required before authorization.
 
 ## Bolivia QR intelligence and shadow mode
 
@@ -126,16 +202,22 @@ The [multi-stage image](Dockerfile) runs as UID 10001. [Compose](docker-compose.
 
 | Endpoint | Required credential | Behavior |
 | --- | --- | --- |
+| `POST /v1/events/webhook` | Service + signed request | Queue an attempt for asynchronous scoring |
+| `GET /v1/events/{transaction_id}` | Service | Read delivery status |
+| `GET /v1/model/health` | Service or analyst | Read PSI, baseline sizes and alerts |
+| `GET /v1/cases/{transaction_id}/review` | Analyst | Read the current verdict, revision and notes |
+| `POST /v1/cases/{transaction_id}/review` | Analyst | Append a verdict with an audit note |
+| `GET /v1/cases/export` | Analyst | Download a snapshot page of closed cases |
 | `POST /v1/simulate/roi` | Service | Replay labeled CSV or JSON with a policy snapshot |
 | `GET /v1/shadow/alerts` | Service | Read tokenized alerts by sequence |
 | `POST /v1/score` | Service | Returns the decision, policy version, model score and applicable reasons |
 | `POST /v1/settle` | Service or dedicated verifier | Atomically records an approval or an attested challenge and updates both balances once |
 | `GET /v1/policy` | Service or admin | Reads the active revision |
 | `PUT /v1/policy` | Admin | Replaces thresholds, velocity settings and structuring limits with a version check and audit |
-| `GET /v1/cases/{transaction_id}/ros` | Service | Spanish JSON by default. Use `?format=html` to print or save as PDF. |
-| `GET /v1/cases/{transaction_id}/sar` | Service | Original decision, policy snapshot, model features and connected settlements |
+| `GET /v1/cases/{transaction_id}/ros` | Service or analyst | Spanish JSON by default. Use `?format=html` to print or save as PDF. |
+| `GET /v1/cases/{transaction_id}/sar` | Service or analyst | Original decision, policy snapshot, model features and connected settlements |
 
-The normal server requires `X-API-Key` on every route except `/healthz`. Provision independent `AEGIS_API_KEY`, `AEGIS_ADMIN_KEY`, `AEGIS_STEP_UP_KEY` and `AEGIS_HASH_SALT` secrets. Keys are never embedded in browser code. Put the protected console behind an authenticated internal gateway that injects the service credential. For an unauthenticated presentation use the disposable local demo only.
+The normal server requires `X-API-Key` on every route except `/healthz`. Provision independent `AEGIS_API_KEY`, `AEGIS_ADMIN_KEY`, `AEGIS_STEP_UP_KEY` and `AEGIS_HASH_SALT` secrets. Keys are never embedded in browser code. Put the protected console behind an authenticated internal gateway that injects the authenticated analyst credential for reviews and the service credential for ROI simulation. For an unauthenticated presentation use the disposable local demo only.
 
 Before persistence, HMAC-SHA256 replaces account, device, transaction, operator and proof identifiers with domain-separated tokens. Treat these linkable records and exported reports as sensitive. A mismatched HMAC secret or unmarked nonempty legacy database stops startup. New decisions use the latest committed policy. Previous scores and reports keep their original version. The `policy_audit` table records each policy, operator token, reason code and Bolivia timestamp (UTC−4).
 
@@ -165,6 +247,8 @@ flowchart LR
         T --> M[LightGBM and threshold]
     end
     subgraph Service
+        WH[Signed webhook] --> IB[(SQL inbox)]
+        IB -->|Background worker| L
         S[POST /v1/score] --> L{Stored decision?}
         L -->|Yes| R[Return original score]
         L -->|No| F[Behavior and velocity features]
@@ -188,6 +272,11 @@ flowchart LR
         J -->|Prior settlements| SAR
         J -->|Attempts| V[Velocity counters]
         V --> F
+        J --> PSI[Amount and score PSI]
+        M -->|Training histograms| PSI
+        SAR --> REV[Analyst review]
+        REV --> GOLD[(Verified labels)]
+        REV --> OUT[Closed case export]
     end
     U[GET /ui] --> Q[Scenario runner]
     U --> ROI[POST /v1/simulate/roi]
@@ -328,7 +417,7 @@ uv run pytest -m tcp
 
 ## Operating boundaries
 
-This MVP uses synthetic data and an uncalibrated model. The API records externally confirmed postings. Deployment requires institution-specific validation, access control, key custody, independent audit retention, verified transport, reconciliation, capacity testing and legal review. The journal and account histories grow over time. An institution must define monitoring, retention and disaster recovery before handling real customer data.
+This MVP uses synthetic data and an uncalibrated model. The API records externally confirmed postings. Deployment requires institution-specific validation, access control, key custody, independent audit retention, verified transport, reconciliation, capacity testing and legal review. The journal, inbox, review history and account histories grow over time. An institution must define monitoring, retention and disaster recovery before handling real customer data.
 
 ## License
 

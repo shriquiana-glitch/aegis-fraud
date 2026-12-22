@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections.abc import Iterator
 
 import networkx as nx
 from fastapi import HTTPException, Response
@@ -11,6 +12,21 @@ from .engine import Artifact, Engine
 from .features import Features
 from .graph import WINDOW
 from .schema import CaseEdge, CaseGraph, CaseReport, Score, Settlement, Transfer
+
+
+def _prior_settlements(db: ConnectionType, before: int) -> Iterator[tuple[str, str]]:
+    # asyncpg buffers query results. Read bounded pages until the caller reaches the cutoff.
+    while True:
+        rows = db.execute(
+            """SELECT seq,transfer,result FROM events WHERE kind='settle'
+               AND seq<? ORDER BY seq DESC LIMIT 128""",
+            (before,),
+        ).fetchall()
+        for _, transfer, result in rows:
+            yield transfer, result
+        if len(rows) < 128:
+            return
+        before = int(rows[-1][0])
 
 
 def reconstruct(db: ConnectionType, engine: Engine, txid: str) -> CaseReport | None:
@@ -41,10 +57,7 @@ def reconstruct(db: ConnectionType, engine: Engine, txid: str) -> CaseReport | N
     graph: nx.Graph[str] = nx.Graph()
     graph.add_nodes_from((tx.sender, tx.recipient))
     edges: list[CaseEdge] = []
-    for payload, confirmed in db.execute(
-        "SELECT transfer,result FROM events WHERE kind='settle' AND seq<? ORDER BY seq DESC",
-        (seq,),
-    ):
+    for payload, confirmed in _prior_settlements(db, seq):
         at = Settlement.model_validate_json(confirmed).settled_at
         if at <= cutoff:
             break

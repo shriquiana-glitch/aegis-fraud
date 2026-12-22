@@ -8,6 +8,7 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from .bolivia import assess
+from .drift import Baseline
 from .features import Features
 from .schema import Action, Factor, LocalRisk, Mode, Policy, PolicyVersion, Score, Transfer
 
@@ -17,10 +18,11 @@ DEFAULT_MODEL = Path("artifacts/model.json")
 class Artifact(BaseModel):
     threshold: float = Field(gt=0, le=1)
     model: str
+    baseline: Baseline | None = None
 
     @property
     def version(self) -> str:
-        return sha256(self.model_dump_json().encode()).hexdigest()[:16]
+        return sha256(self.model_dump_json(exclude_none=True).encode()).hexdigest()[:16]
 
     @classmethod
     def load(cls, path: Path) -> "Artifact":
